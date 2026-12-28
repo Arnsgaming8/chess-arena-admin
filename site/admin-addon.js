@@ -107,12 +107,12 @@
   function applyGrants() {
     const b = bridge();
     if (!b || typeof b.setGrants !== "function") return;
-    const current = b.state?.().grants || {};
-    const merged = mergeGrants(current, moderated.grants);
-    const json = JSON.stringify(merged);
+    /* moderation.js is the source of truth for roles: additions and removals both apply. */
+    const next = mergeGrants(moderated.grants);
+    const json = JSON.stringify(next);
     if (json === lastGrantsJson) return;
     lastGrantsJson = json;
-    b.setGrants(merged);
+    b.setGrants(next);
   }
 
   /* ---------- site notice ---------- */

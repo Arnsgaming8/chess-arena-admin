@@ -41,15 +41,18 @@ await patch("site/script.js", [
     find: `let grants = {};\n`,
     replace:
       `let grants = {};\n` +
-      `/* Chess Arena admin add-on: union role badges from badges.js and moderation.js */\n` +
-      `function mergeBadgeGrants(a, b) { const out = {}; for (const src of [a, b]) for (const [id, list] of Object.entries(src || {})) out[id] = ROLES.filter(r => (out[id] || []).includes(r) || (Array.isArray(list) && list.includes(r))); return out; }\n`,
+      `/* Chess Arena admin add-on: role badges from badges.js and moderation.js (moderation.js owns removals) */\n` +
+      `function mergeBadgeGrants(a, b) { const out = {}; for (const src of [a, b]) for (const [id, list] of Object.entries(src || {})) out[id] = ROLES.filter(r => (out[id] || []).includes(r) || (Array.isArray(list) && list.includes(r))); return out; }\n` +
+      `let badgeGrants = {};\n` +
+      `let moderationGrants = {};\n` +
+      `function syncBadgeGrants() { grants = mergeBadgeGrants(badgeGrants, moderationGrants); }\n`,
     done: `function mergeBadgeGrants(a, b)`
   },
   {
-    label: "keep moderation grants when badges.js loads",
+    label: "keep badges.js grants separate from moderation.js grants",
     find: `load("badges.js?" + Date.now()).then(() => grants = window.ARENA_BADGES || {})`,
-    replace: `load("badges.js?" + Date.now()).then(() => grants = mergeBadgeGrants(grants, window.ARENA_BADGES || {}))`,
-    done: `mergeBadgeGrants(grants, window.ARENA_BADGES || {})`
+    replace: `load("badges.js?" + Date.now()).then(() => { badgeGrants = window.ARENA_BADGES || {}; syncBadgeGrants(); })`,
+    done: `badgeGrants = window.ARENA_BADGES || {}`
   },
   {
     label: "before-login hook for bans",
@@ -89,7 +92,7 @@ await patch("site/script.js", [
       `window.ChessArena = Object.assign(window.ChessArena || {}, {\n` +
       `  version: 1,\n` +
       `  state: () => ({ user, profile: me(), grants, admins: ADMINS, roles: ROLES, icons: ICONS }),\n` +
-      `  setGrants: next => { grants = mergeBadgeGrants(next || {}, {}); renderMenus(); renderExtras(); },\n` +
+      `  setGrants: next => { moderationGrants = next || {}; syncBadgeGrants(); renderMenus(); renderExtras(); },\n` +
       `  refresh: () => { renderMenus(); renderExtras(); }\n` +
       `});\n` +
       `})();`,
