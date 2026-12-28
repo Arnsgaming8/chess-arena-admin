@@ -48,7 +48,7 @@ The panel is static, so changes do **not** go live by themselves:
 2. Put the downloaded `moderation.js` next to `index.html` in the site zip, replacing the old `moderation.js`.
 3. Upload the zip to the Worker again (Deployments → Upload static files → Deploy).
 
-The site loads `moderation.js` on every page load and refreshes it every 60 seconds, so new bans, badges and notices apply on the next load without any other action. Players who already have the site open get the update within a minute.
+The site loads `moderation.js` on every page load and refreshes it every 60 seconds, so new bans, badges and notices apply on the next load without any other action. Players who already have the site open get the update within a minute — including role removals.
 
 The publish card shows the current state:
 
@@ -108,9 +108,9 @@ A ban matches when **any** of these is true:
 
 `script.js` — three additive changes, nothing removed:
 
-1. `mergeBadgeGrants(a, b)` helper next to the grants state, and the `badges.js` load line merges grants instead of replacing them.
+1. `mergeBadgeGrants(a, b)` and `syncBadgeGrants()` helpers next to the grants state. Grants from the legacy `badges.js` and from `moderation.js` are kept in separate variables (`badgeGrants`, `moderationGrants`) and merged into `grants`, so role removals published in `moderation.js` also apply to open pages.
 2. In the auth submit handler, an awaited `window.ChessArenaBeforeLogin(...)` hook runs before an account is created or logged in. If it returns a message, the login/signup is denied with that message.
-3. A `window.ChessArena` bridge at the end of the file: `state()`, `setGrants(next)`, `refresh()` for the add-on.
+3. A `window.ChessArena` bridge at the end of the file: `state()`, `setGrants(next)` (replaces the `moderation.js` role set and re-renders) and `refresh()` for the add-on.
 
 All other live files (`style.css`, `bot.js`, `offline1v1.js`) are included unchanged in the zip.
 
@@ -161,6 +161,7 @@ node scripts/build.mjs
 
 - **No backend.** The panel gate checks the same admin email hashes as the site (`ADMINS` in `script.js`) plus the account password, and the site add-on enforces bans in the browser. This is access control for a static site, not server-side security. No secrets are stored in the panel or in `moderation.js`.
 - **Client-side bans can be bypassed.** A determined banned player can clear the site's `localStorage`, use a private window or another browser, or block `moderation.js`. Bans by username, player ID and email stop normal use and casual evasion. Strong enforcement would need a server-side check (a Worker with D1/KV), which this add-on deliberately does not include.
+- **No player directory.** A static site has no list of all players. To ban someone you need their username, player ID (shown in the game player strip and in Friends) or email address; the Bans tab's profile picker only lists profiles saved in your own browser.
 - **Admin data is per-browser.** Draft, ban history and the activity log live in the admin's `localStorage`/`sessionStorage`. They are not shared between admins or devices; use **Download** / **Import** to move data.
 - **`moderation.js` is public.** It never contains email addresses (only hashes), but banned usernames/player IDs, ban reasons and the notice text are visible to anyone who opens the file.
 - **Changing the admin list.** Edit `ADMINS` in `script.js` (SHA-256 hex of the lowercase email) and rebuild. The panel reads `ADMINS`/`ROLES` from `script.js` at runtime, so it follows the site.
