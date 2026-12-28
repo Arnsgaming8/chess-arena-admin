@@ -1,0 +1,174 @@
+  $("#grantClear").onclick = () => { roleChecks().forEach(c => { c.checked = false; }); $("#grantError").textContent = ""; };
+  $("#grantLegacy").onclick = () => {
+    downloadFile("badges.js", `window.ARENA_BADGES = ${JSON.stringify(draft.grants, null, 2)};\n`);
+    addLog("publish.legacy", "Downloaded legacy badges.js", "📦");
+    toast("Downloaded badges.js (legacy, roles only).");
+  };
+  $("#grantList").addEventListener("click", e => {
+    const edit = e.target.closest("[data-grant-edit]");
+    if (edit) {
+      fillGrant(edit.dataset.grantEdit);
+      $("#grantId").focus();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    const rm = e.target.closest("[data-grant-remove]");
+    if (rm) {
+      const id = rm.dataset.grantRemove;
+      askConfirm("Remove role badges?", `Remove all role badges from ${id}? The player loses these badges after you publish moderation.js.`, "Remove badges", () => {
+        delete draft.grants[id];
+        persistDraft();
+        addLog("roles.set", `Removed all roles from ${id}`, "🏷️");
+        renderGrants(); renderTiles(); renderDirty();
+        if ($("#grantId").value.trim().toLowerCase() === id) roleChecks().forEach(c => { c.checked = false; });
+        toast("Roles removed locally — download moderation.js to publish.");
+      });
+    }
+  });
+
+  /* ---------- notice ---------- */
+  function updateNoticePreview() {
+    const text = $("#noticeText").value.trim();
+    const on = $("#noticeEnabled").checked && text;
+    $("#noticeCount").textContent = `${$("#noticeText").value.length} / 240`;
+    $("#noticePreviewText").textContent = on ? text : "Nothing to show yet.";
+    $("#noticePreviewBox").style.opacity = on ? "1" : ".55";
+  }
+  function renderNotice() {
+    const n = draft.notice;
+    $("#noticeEnabled").checked = !!(n && n.enabled);
+    $("#noticeText").value = n?.text || "";
+    updateNoticePreview();
+  }
+  $("#noticeText").addEventListener("input", updateNoticePreview);
+  $("#noticeEnabled").addEventListener("change", updateNoticePreview);
+  $("#noticeSave").onclick = () => {
+    $("#noticeError").textContent = "";
+    const text = $("#noticeText").value.trim().slice(0, 240);
+    if ($("#noticeEnabled").checked && !text) { $("#noticeError").textContent = "Write a notice first, or turn the notice off."; return; }
+    draft.notice = $("#noticeEnabled").checked ? { enabled: true, text, updatedAt: Date.now(), updatedBy: me?.name || "" } : null;
+    persistDraft();
+    addLog("notice.set", draft.notice ? `Notice set: "${draft.notice.text.slice(0, 80)}"` : "Notice removed", "📣");
+    renderNotice(); renderTiles(); renderDirty();
+    toast(draft.notice ? "Notice saved locally — download moderation.js to publish." : "Notice removed locally — download moderation.js to publish.");
+  };
+  $("#noticeRemove").onclick = () => {
+    $("#noticeError").textContent = "";
+    draft.notice = null;
+    persistDraft();
+    addLog("notice.set", "Notice removed", "📣");
+    renderNotice(); renderTiles(); renderDirty();
+    toast("Notice removed locally — download moderation.js to publish.");
+  };
+
+  /* ---------- publish / import ---------- */
+  function downloadFile(name, text) {
+    const a = document.createElement("a");
+    const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+  function downloadModeration() {
+    const active = draft.bans.filter(b => banStatus(b) === "active").length;
+    const players = Object.keys(draft.grants).length;
+    downloadFile("moderation.js", toModerationJs(draft, me?.name || ""));
+    writeJSON(DOWNLOAD_KEY, { at: Date.now(), by: me?.name || "", canonical: canonical(draft) });
+    addLog("publish.download", `Downloaded moderation.js (${active} active ${active === 1 ? "ban" : "bans"}, ${players} ${players === 1 ? "player" : "players"} with badges)`, "⬇️");
+    renderDirty();
+    toast("Downloaded moderation.js — add it to the site zip and upload it to publish.");
+  }
+  $("#downloadBtn").onclick = downloadModeration;
+  $("#heroDownload").onclick = downloadModeration;
+  $("#dirtyDownload").onclick = downloadModeration;
+  $("#importBtn").onclick = () => $("#importFile").click();
+  $("#importFile").onchange = async e => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const { data, meta } = parseModerationText(await file.text());
+      draft = data;
+      persistDraft();
+      if (meta && (meta.version || meta.exportedAt)) {
+        writeJSON(DOWNLOAD_KEY, { at: Number(meta.exportedAt) || Date.now(), by: String(meta.exportedBy || ""), canonical: canonical(draft) });
+      }
+      addLog("import", `Imported ${file.name}`, "📂");
+      renderAll();
+      toast(`Imported ${file.name}. Publish it by downloading moderation.js and uploading it with the site.`);
+    } catch (err) {
+      toast("Could not read that file. Import a moderation.js or moderation JSON file.", true);
+    }
+  };
+  $("#reloadLiveBtn").onclick = () => {
+    askConfirm("Reload live moderation.js?", "This replaces your local draft (badges, bans and notice saved in this browser) with the moderation.js that is live on the site.", "Reload live file", async () => {
+      await loadLivePublished();
+      draft = clone(published);
+      persistDraft();
+      addLog("reload", "Reloaded draft from the live moderation.js", "↺");
+      renderAll();
+      toast("Draft reloaded from the live moderation.js.");
+    }, false);
+  };
+
+  /* ---------- tabs, theme, account ---------- */
+  function showTab(name) {
+    $$("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+    $$(".tab-panel").forEach(p => p.classList.toggle("off", p.dataset.panel !== name));
+    if (name === "users") renderProfilePicker();
+    if (name === "activity") renderActivity();
+  }
+  $("#nav").addEventListener("click", e => {
+    const b = e.target.closest("[data-tab]");
+    if (b) showTab(b.dataset.tab);
+  });
+  document.addEventListener("click", e => {
+    const g = e.target.closest("[data-goto]");
+    if (!g) return;
+    showTab(g.dataset.goto);
+    if (g.dataset.focus) $(g.dataset.focus)?.focus();
+  });
+  $("#theme").onchange = e => { document.body.dataset.theme = e.target.value; };
+  $("#accountBtn").onclick = () => {
+    askConfirm("Log out of Chess Arena?", "You will be logged out on this browser. Log in again with an admin account to reopen this panel.", "Log out", () => {
+      localStorage.removeItem("ca_current_user");
+      sessionStorage.removeItem(UNLOCK_KEY);
+      location.reload();
+    }, false);
+  };
+  $("#clearLog").onclick = () => {
+    askConfirm("Clear activity history?", "This clears the local activity list in this browser. It does not change badges, bans or the notice.", "Clear history", () => {
+      log = [];
+      writeJSON(LOG_KEY, log);
+      renderActivity(); renderRecent();
+      toast("Activity history cleared.");
+    });
+  };
+
+  function renderAll() {
+    renderTiles();
+    renderRecent();
+    renderBans();
+    renderGrants();
+    renderNotice();
+    renderActivity();
+    renderDirty();
+    renderProfilePicker();
+  }
+
+  /* ---------- start ---------- */
+  (async function init() {
+    await loadSiteConstants();
+    await loadLivePublished();
+    log = readJSON(LOG_KEY, []);
+    if (!Array.isArray(log)) log = [];
+    const saved = readJSON(DRAFT_KEY, null);
+    draft = saved ? normalizeData(saved) : clone(published);
+    renderRoleChecks();
+    syncBanCopy();
+    await checkAccess();
+  })();
+})();

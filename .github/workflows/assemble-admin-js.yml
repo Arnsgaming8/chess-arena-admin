@@ -1,0 +1,31 @@
+name: Assemble admin panel script
+
+# One-time helper: joins site/admin/parts/part-* into site/admin/admin.js
+# and verifies the exact SHA-256 of the tested file.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Assemble and verify site/admin/admin.js
+        run: |
+          set -euo pipefail
+          cat site/admin/parts/part-00 site/admin/parts/part-01 site/admin/parts/part-02 site/admin/parts/part-03 > site/admin/admin.js
+          echo "26013eaf4618fa3621082eab6e89be0229579c24bda11f260d106f7de77d274d  site/admin/admin.js" | sha256sum -c -
+
+      - name: Commit assembled files
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/admin/admin.js
+          git commit -m "Assemble site/admin/admin.js from parts"
+          git push

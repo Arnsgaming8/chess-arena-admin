@@ -1,0 +1,174 @@
+    const pill = st === "active" ? `<span class="pill bad">🚫 Active</span>` : st === "lifted" ? `<span class="pill ok">✅ Lifted</span>` : `<span class="pill">⌛ Expired</span>`;
+    const meta = st === "active"
+      ? `<small>${esc(timeLeft(b.expiresAt))} · banned ${esc(fmtDT(b.createdAt))}${b.createdBy ? ` by ${esc(b.createdBy)}` : ""}</small>`
+      : st === "lifted"
+        ? `<small>✅ Lifted ${esc(fmtDT(b.liftedAt))}${b.liftedBy ? ` by ${esc(b.liftedBy)}` : ""} · originally banned ${esc(fmtDT(b.createdAt))}</small>`
+        : `<small>⌛ Expired ${esc(fmtDT(b.expiresAt))} · banned ${esc(fmtDT(b.createdAt))}</small>`;
+    const actions = st === "active"
+      ? `<button class="ghost" data-action="lift" data-id="${esc(b.id)}" type="button">Lift ban</button>`
+      : `<button class="ghost" data-action="reban" data-id="${esc(b.id)}" type="button">Ban again</button><button class="text-button btn-danger" data-action="delete" data-id="${esc(b.id)}" type="button">Delete</button>`;
+    const icon = st === "active" ? "🚫" : st === "lifted" ? "✅" : "⌛";
+    return `<div class="mod-row"><div class="mod-icon" aria-hidden="true">${icon}</div><div class="mod-main"><b>${valueLine} <small style="display:inline">· ${typeTag}</small></b><div class="mod-sub">${pill}</div><p class="mod-reason">${esc(b.reason || "No reason was given.")}</p>${meta}</div><div class="mod-actions">${actions}</div></div>`;
+  }
+  function renderBans() {
+    const active = draft.bans.filter(b => banStatus(b) === "active").sort((a, b) => b.createdAt - a.createdAt);
+    const history = draft.bans.filter(b => banStatus(b) !== "active").sort((a, b) => (b.liftedAt || b.expiresAt || b.createdAt) - (a.liftedAt || a.expiresAt || a.createdAt));
+    $("#activeBanCount").textContent = active.length || "";
+    $("#activeBans").innerHTML = active.length ? active.map(banRow).join("") : `<p class="empty">No active bans. All clear! ✅</p>`;
+    $("#banHistory").innerHTML = history.length ? history.map(banRow).join("") : `<p class="empty">No lifted or expired bans yet.</p>`;
+  }
+  function syncBanCopy() {
+    const c = BAN_COPY[$("#banType").value] || BAN_COPY.playerId;
+    $("#banValue").placeholder = c.placeholder;
+    $("#banHint").textContent = c.hint;
+  }
+  function localProfiles() {
+    const profiles = readJSON(PROFILE_KEY, {});
+    return Object.entries(profiles).filter(([, p]) => p && typeof p === "object" && p.name).map(([key, p]) => ({ key, ...p }));
+  }
+  function renderProfilePicker() {
+    const list = localProfiles();
+    const sel = $("#banProfilePick");
+    sel.innerHTML = `<option value="">Pick a profile in this browser…</option>` + list.map((p, i) => `<option value="${i}">${esc(p.name)}${p.email ? ` · ${esc(maskEmail(p.email))}` : ""}${p.id ? " · has player ID" : ""}</option>`).join("");
+    sel.onchange = () => {
+      const idx = sel.value;
+      sel.value = "";
+      const p = list[Number(idx)];
+      if (!p) return;
+      if (p.id) { $("#banType").value = "playerId"; $("#banValue").value = p.id; }
+      else { $("#banType").value = "username"; $("#banValue").value = p.name; }
+      syncBanCopy();
+      $("#banError").textContent = "";
+      $("#banReason").focus();
+    };
+  }
+  async function buildBan(type, rawValue, reason, duration) {
+    const value = String(rawValue || "").trim();
+    if (!value) return { error: type === "playerId" ? "Enter the player ID to ban." : type === "email" ? "Enter the email address to ban." : "Enter the username to ban." };
+    let rec;
+    if (type === "playerId") {
+      const id = value.toLowerCase();
+      if (!/^[0-9a-f]{16}$/.test(id)) return { error: "A player ID is 16 characters using 0–9 and a–f." };
+      if (draft.bans.some(b => b.type === "playerId" && b.value === id && banStatus(b) === "active")) return { error: "That player already has an active ban." };
+      rec = { type, value: id, label: id };
+    } else if (type === "username") {
+      if (!/^[\w-]{3,18}$/.test(value)) return { error: "Usernames are 3–18 letters, numbers, _ or -." };
+      const key = value.toLowerCase();
+      if (draft.bans.some(b => b.type === "username" && b.value === key && banStatus(b) === "active")) return { error: "That username already has an active ban." };
+      rec = { type, value: key, label: value };
+    } else {
+      const email = normEmail(value);
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: "Enter a valid email address." };
+      const hash = await sha256(email);
+      if (draft.bans.some(b => b.type === "email" && b.value === hash && banStatus(b) === "active")) return { error: "That email already has an active ban." };
+      rec = { type, value: hash, label: maskEmail(email) };
+    }
+    const now = Date.now();
+    return { ban: { id: makeId(), ...rec, reason: String(reason || "").trim().slice(0, 160) || "No reason was given.", createdAt: now, createdBy: me?.name || "", expiresAt: duration ? now + duration : null, liftedAt: null, liftedBy: null } };
+  }
+  async function targetsMe(ban) {
+    const m = freshMe();
+    if (!m) return false;
+    if (ban.type === "username") return ban.value === normName(m.name);
+    if (ban.type === "playerId") return !!m.id && ban.value === normName(m.id);
+    if (ban.type === "email") return !!m.email && ban.value === (await sha256(normEmail(m.email)));
+    return false;
+  }
+  function commitBan(ban) {
+    draft.bans.unshift(ban);
+    persistDraft();
+    addLog("ban.add", `Banned ${TYPE_LABEL[ban.type].toLowerCase()} ${ban.label}${ban.expiresAt ? ` (${timeLeft(ban.expiresAt)})` : " (permanent)"} · ${ban.reason}`, "🚫");
+    $("#banValue").value = "";
+    $("#banReason").value = "";
+    renderBans(); renderTiles(); renderDirty();
+    toast("Ban saved locally — download moderation.js to publish.");
+  }
+  $("#banType").onchange = syncBanCopy;
+  $("#banAdd").onclick = async () => {
+    $("#banError").textContent = "";
+    const type = $("#banType").value;
+    const reason = $("#banReason").value.trim();
+    if (reason.length < 2) { $("#banError").textContent = "Add a short reason so the player knows why."; return; }
+    const durRaw = $("#banDuration").value;
+    const built = await buildBan(type, $("#banValue").value, reason, durRaw ? Number(durRaw) : null);
+    if (built.error) { $("#banError").textContent = built.error; return; }
+    if (await targetsMe(built.ban)) {
+      askConfirm("Ban your own account?", "This ban matches the account you are using right now. You will be locked out of Chess Arena on this browser as soon as it is published.", "Ban my account", () => commitBan(built.ban));
+    } else {
+      commitBan(built.ban);
+    }
+  };
+  function onBanListClick(e) {
+    const btn = e.target.closest("[data-action]");
+    if (!btn) return;
+    const b = draft.bans.find(x => x.id === btn.dataset.id);
+    if (!b) return;
+    const act = btn.dataset.action;
+    if (act === "lift") {
+      b.liftedAt = Date.now();
+      b.liftedBy = me?.name || "";
+      persistDraft();
+      addLog("ban.lift", `Lifted ban on ${b.label}`, "✅");
+      renderBans(); renderTiles(); renderDirty();
+      toast("Ban lifted locally — download moderation.js to publish.");
+    } else if (act === "reban") {
+      const now = Date.now();
+      draft.bans.unshift({ ...b, id: makeId(), createdAt: now, createdBy: me?.name || "", liftedAt: null, liftedBy: null, expiresAt: now + 7 * 86400000 });
+      persistDraft();
+      addLog("ban.add", `Banned ${b.label} again for 7 days`, "🚫");
+      renderBans(); renderTiles(); renderDirty();
+      toast("Ban added again for 7 days (local draft).");
+    } else if (act === "delete") {
+      askConfirm("Delete ban record?", `This removes the ban record for ${b.label} from this browser. Upload a new moderation.js to change what is live.`, "Delete record", () => {
+        draft.bans = draft.bans.filter(x => x.id !== b.id);
+        persistDraft();
+        addLog("ban.delete", `Deleted ban record for ${b.label}`, "🗑️");
+        renderBans(); renderTiles(); renderDirty();
+        toast("Ban record deleted.");
+      });
+    }
+  }
+  $("#activeBans").addEventListener("click", onBanListClick);
+  $("#banHistory").addEventListener("click", onBanListClick);
+
+  /* ---------- roles & badges ---------- */
+  const roleChecks = () => $$("[data-role-check]");
+  function renderRoleChecks() {
+    $("#roleChecks").innerHTML = ROLES.map(r => `<label><input type="checkbox" value="${esc(r)}" data-role-check> ${roleIcon(r)} ${esc(r)}</label>`).join("");
+  }
+  function fillGrant(id) {
+    const pid = String(id || "").trim().toLowerCase();
+    $("#grantId").value = pid;
+    roleChecks().forEach(c => { c.checked = !!(draft.grants[pid] || []).includes(c.value); });
+  }
+  function renderGrants() {
+    const ids = Object.keys(draft.grants).filter(id => Array.isArray(draft.grants[id]) && draft.grants[id].length);
+    const profiles = localProfiles();
+    const nameFor = id => profiles.find(p => p.id === id)?.name || "";
+    $("#grantList").innerHTML = ids.length ? ids.map(id => {
+      const name = nameFor(id);
+      const chips = draft.grants[id].map(r => `<span class="pill">${roleIcon(r)} ${esc(r)}</span>`).join("");
+      return `<div class="mod-row"><div class="mod-icon" aria-hidden="true">🏷️</div><div class="mod-main"><b>${name ? esc(name) : "Player"} <small class="mono" style="display:inline">${esc(id)}</small></b><div class="mod-sub">${chips}</div></div><div class="mod-actions"><button class="ghost" data-grant-edit="${esc(id)}" type="button">Edit</button><button class="text-button btn-danger" data-grant-remove="${esc(id)}" type="button">Remove</button></div></div>`;
+    }).join("") : `<p class="empty">No role badges yet. Pick a player ID above and choose roles.</p>`;
+  }
+  $("#grantId").addEventListener("input", e => {
+    const pid = e.target.value.trim().toLowerCase();
+    roleChecks().forEach(c => { c.checked = !!(draft.grants[pid] || []).includes(c.value); });
+  });
+  $("#grantMe").onclick = () => {
+    const m = freshMe();
+    if (!m?.id) { $("#grantError").textContent = "Your player ID is not ready yet. Open the Friends tab on Chess Arena once, then try again."; return; }
+    $("#grantError").textContent = "";
+    fillGrant(m.id);
+  };
+  $("#grantSave").onclick = () => {
+    $("#grantError").textContent = "";
+    const id = $("#grantId").value.trim().toLowerCase();
+    const roles = roleChecks().filter(c => c.checked).map(c => c.value);
+    if (!/^[0-9a-f]{16}$/.test(id)) { $("#grantError").textContent = "Enter a valid 16-character player ID."; return; }
+    if (roles.length) draft.grants[id] = roles; else delete draft.grants[id];
+    persistDraft();
+    addLog("roles.set", roles.length ? `Set ${roles.join(", ")} for ${id}` : `Removed all roles from ${id}`, "🏷️");
+    renderGrants(); renderTiles(); renderDirty();
+    toast(roles.length ? "Badges saved locally — download moderation.js to publish." : "Roles cleared locally — download moderation.js to publish.");
+  };
