@@ -1,0 +1,100 @@
+// Applies the small, additive admin add-on hooks to the live Chess Arena files
+// in site/index.html and site/script.js. Safe to re-run: already-patched files
+// are left unchanged. Usage: node scripts/patch-live.mjs
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const file = (rel) => path.join(root, rel);
+const nlOf = (text) => (text.includes("\r\n") ? "\r\n" : "\n");
+
+async function patch(rel, edits) {
+  const target = file(rel);
+  let text = await readFile(target, "utf8");
+  const nl = nlOf(text);
+  for (const e of edits) {
+    if (text.includes(e.done)) continue;
+    const find = e.find.replace(/\n/g, nl);
+    const replace = e.replace.replace(/\n/g, nl);
+    const first = text.indexOf(find);
+    if (first === -1) throw new Error(`Pattern not found in ${rel}: ${e.label}`);
+    if (text.indexOf(find, first + 1) !== -1) throw new Error(`Pattern is ambiguous in ${rel}: ${e.label}`);
+    text = text.replace(find, replace);
+    console.log(`patched ${rel}: ${e.label}`);
+  }
+  await writeFile(target, text, "utf8");
+}
+
+await patch("site/index.html", [
+  {
+    label: "load admin-addon.js after script.js",
+    find: `  <script src="script.js"></script>\n`,
+    replace: `  <script src="script.js"></script>\n  <script src="admin-addon.js"></script>\n`,
+    done: `admin-addon.js`
+  }
+]);
+
+await patch("site/script.js", [
+  {
+    label: "mergeBadgeGrants helper",
+    find: `let grants = {};\n`,
+    replace:
+      `let grants = {};\n` +
+      `/* Chess Arena admin add-on: union role badges from badges.js and moderation.js */\n` +
+      `function mergeBadgeGrants(a, b) { const out = {}; for (const src of [a, b]) for (const [id, list] of Object.entries(src || {})) out[id] = ROLES.filter(r => (out[id] || []).includes(r) || (Array.isArray(list) && list.includes(r))); return out; }\n`,
+    done: `function mergeBadgeGrants(a, b)`
+  },
+  {
+    label: "keep moderation grants when badges.js loads",
+    find: `load("badges.js?" + Date.now()).then(() => grants = window.ARENA_BADGES || {})`,
+    replace: `load("badges.js?" + Date.now()).then(() => grants = mergeBadgeGrants(grants, window.ARENA_BADGES || {}))`,
+    done: `mergeBadgeGrants(grants, window.ARENA_BADGES || {})`
+  },
+  {
+    label: "before-login hook for bans",
+    find:
+      `  if (authMode === "signup") {\n` +
+      `    if (profiles[key]) return error("That username is already taken on this browser.");\n` +
+      `    profiles[key] = { name, email: $("#emailAddress").value.trim(), passwordHash: hash, ratings: { bullet: 800, blitz: 800, rapid: 800, daily: 800 }, wins: 0, losses: 0, draws: 0, completed: {}, games: [] };\n` +
+      `    save();\n` +
+      `  } else if (profiles[key]?.passwordHash !== hash) return error("Username or password is incorrect.");\n` +
+      `  user = key; localStorage.setItem("ca_current_user", key);\n`,
+    replace:
+      `  if (authMode === "signup") {\n` +
+      `    if (profiles[key]) return error("That username is already taken on this browser.");\n` +
+      `  } else if (profiles[key]?.passwordHash !== hash) return error("Username or password is incorrect.");\n` +
+      `  /* Chess Arena admin add-on hook: stop banned accounts from logging in */\n` +
+      `  if (typeof window.ChessArenaBeforeLogin === "function") {\n` +
+      `    const denied = await window.ChessArenaBeforeLogin({ mode: authMode, name, key, email: $("#emailAddress").value.trim() || profiles[key]?.email || "", profile: profiles[key] });\n` +
+      `    if (denied) return error(denied);\n` +
+      `  }\n` +
+      `  /* end admin add-on hook */\n` +
+      `  if (authMode === "signup") {\n` +
+      `    profiles[key] = { name, email: $("#emailAddress").value.trim(), passwordHash: hash, ratings: { bullet: 800, blitz: 800, rapid: 800, daily: 800 }, wins: 0, losses: 0, draws: 0, completed: {}, games: [] };\n` +
+      `    save();\n` +
+      `  }\n` +
+      `  user = key; localStorage.setItem("ca_current_user", key);\n`,
+    done: `window.ChessArenaBeforeLogin`
+  },
+  {
+    label: "window.ChessArena bridge",
+    find:
+      `if (join) { history.replaceState(null, "", location.pathname); online(join); }\n` +
+      `})();`,
+    replace:
+      `if (join) { history.replaceState(null, "", location.pathname); online(join); }\n` +
+      `\n` +
+      `/* Chess Arena admin add-on bridge: lets admin-addon.js apply published roles */\n` +
+      `window.ChessArena = Object.assign(window.ChessArena || {}, {\n` +
+      `  version: 1,\n` +
+      `  state: () => ({ user, profile: me(), grants, admins: ADMINS, roles: ROLES, icons: ICONS }),\n` +
+      `  setGrants: next => { grants = mergeBadgeGrants(next || {}, {}); renderMenus(); renderExtras(); },\n` +
+      `  refresh: () => { renderMenus(); renderExtras(); }\n` +
+      `});\n` +
+      `})();`,
+    done: `admin add-on bridge`
+  }
+]);
+
+console.log("Live files patched.");

@@ -1,0 +1,73 @@
+name: Build worker zip
+
+# Rebuilds chess-arena-admin-worker.zip from the live Chess Arena site files
+# plus the add-on sources in this repo, commits the zip to main, and updates
+# the v1 release asset (direct download link).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "site/admin-addon.js"
+      - "site/moderation.js"
+      - "site/admin/**"
+      - "scripts/**"
+      - ".github/workflows/build-release.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Fetch live Chess Arena files
+        run: |
+          set -euo pipefail
+          U=https://chessarena.adipatel03.workers.dev
+          mkdir -p site/admin
+          curl -fsSL --retry 3 "$U/" -o site/index.html
+          curl -fsSL --retry 3 "$U/style.css" -o site/style.css
+          curl -fsSL --retry 3 "$U/bot.js" -o site/bot.js
+          curl -fsSL --retry 3 "$U/offline1v1.js" -o site/offline1v1.js
+          curl -fsSL --retry 3 "$U/script.js" -o site/script.js
+
+      - name: Patch live files and build zip
+        run: |
+          set -euo pipefail
+          node scripts/patch-live.mjs
+          node scripts/build.mjs
+
+      - name: Commit built zip to main
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add chess-arena-admin-worker.zip
+          if git diff --cached --quiet; then
+            echo "Zip is already up to date."
+          else
+            git commit -m "Update built chess-arena-admin-worker.zip [skip ci]"
+            git push
+          fi
+
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v1 >/dev/null 2>&1; then
+            gh release upload v1 chess-arena-admin-worker.zip --clobber
+          else
+            gh release create v1 chess-arena-admin-worker.zip \
+              --title "Chess Arena admin add-on" \
+              --notes "Ready-to-import Cloudflare Worker zip: the Chess Arena site with the static admin panel add-on (/admin/)."
+          fi
