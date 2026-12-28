@@ -1,2 +1,168 @@
-# chess-arena-admin
-Static admin panel add-on for the Chess Arena Cloudflare Worker site
+# Chess Arena — Admin Panel Add-on
+
+A static admin panel add-on for the **Chess Arena** Cloudflare Worker site
+(<https://chessarena.adipatel03.workers.dev/>).
+
+It adds a private admin area at **`/admin/`** where admins can:
+
+- **Ban and unban players** by username, player ID, or email (email is stored as a SHA-256 hash only), with a reason and a duration (1 hour, 1 day, 7 days, 30 days, or permanent).
+- **Grant role badges** (Verified, Owner, CEO, …) to any player ID.
+- **Publish a site notice** — a dismissible banner under the site header.
+- **See a local activity log** of everything done from the panel.
+
+There is **no backend and no database**. The panel runs fully in the browser, keeps a draft in `localStorage`, and "publishes" by generating a `moderation.js` file that the site loads through the small `admin-addon.js` script.
+
+## Download
+
+**Direct zip download (ready to upload to Cloudflare):**
+
+<https://github.com/Arnsgaming8/chess-arena-admin/releases/latest/download/chess-arena-admin-worker.zip>
+
+The workflow in this repo rebuilds the zip from the live site files + the add-on sources and attaches it to the release. A copy is also committed at [`chess-arena-admin-worker.zip`](chess-arena-admin-worker.zip) on `main`.
+
+## Install on Cloudflare
+
+1. Open the Cloudflare dashboard → **Workers & Pages** → your Chess Arena Worker → **Deployments** → **Upload static files**.
+2. Drop in `chess-arena-admin-worker.zip` and click **Deploy**.
+3. Wait about a minute, then open <https://chessarena.adipatel03.workers.dev/admin/> while logged in with an admin account (or click **Admin** in the site navigation).
+
+> **Note:** Uploading static files replaces the full asset set of the Worker. This zip contains every file the live site has right now, unchanged except for small additive hooks, plus the new admin files. Do not upload it over later edits that exist only in the dashboard.
+
+## How to use the admin panel
+
+1. Log in on the site with an account whose email hash is in `ADMINS` in `script.js`.
+2. Open **`/admin/`** (the Admin tab in the nav now opens this page).
+3. Enter your Chess Arena password on the "Confirm it's you" screen. The unlock lasts for the browser tab session.
+4. Use the tabs:
+   - **Overview** — counts, publish state, how publishing works, recent changes.
+   - **Bans** — add a ban (pick type, value, duration, reason) and see active bans and ban history. Lifted bans move to history, where you can ban again or delete the record.
+   - **Roles** — enter a player ID (or pick a profile saved in this browser), tick roles, save. A player's ID is shown in the game player strip and in the Friends list.
+   - **Notice** — write a short announcement (up to 240 characters) and toggle it on the site.
+   - **Activity** — the local action log (last 200 entries, this browser only).
+
+### Publishing (important)
+
+The panel is static, so changes do **not** go live by themselves:
+
+1. Click **Download moderation.js** (Overview, the green banner, or the hero button).
+2. Put the downloaded `moderation.js` next to `index.html` in the site zip, replacing the old `moderation.js`.
+3. Upload the zip to the Worker again (Deployments → Upload static files → Deploy).
+
+The site loads `moderation.js` on every page load and refreshes it every 60 seconds, so new bans, badges and notices apply on the next load without any other action. Players who already have the site open get the update within a minute.
+
+The publish card shows the current state:
+
+| State | Meaning |
+| --- | --- |
+| ✅ In sync | Your draft matches the live `moderation.js`. |
+| 📦 Downloaded | You downloaded the new `moderation.js`; upload it with the site zip to publish. |
+| ● Unpublished changes | Your draft has changes that were not downloaded yet. |
+
+Other tools on the Overview tab:
+
+- **Import file** — load a `moderation.js` (or moderation JSON) into your draft, e.g. one downloaded from another browser or admin.
+- **Reload live file** — replace your local draft with the `moderation.js` that is live on the site.
+
+### Publishing with only the dashboard (no rebuild)
+
+After any publish you only need to replace **one file** in the zip: `moderation.js`. If you keep your own copy of the zip, update that file and re-upload.
+
+## What the add-on does on the site (`admin-addon.js`)
+
+- Shows the **notice banner** under the header. Players can dismiss it with ×; a new notice appears again.
+- Applies **role badges** next to player names in games and friend lists (same icons as the site: ✔️ Verified, 👑 Owner, 🏷️ for other roles).
+- **Blocks banned accounts**: at login/signup an inline error explains the ban; a logged-in banned player gets a full-screen "Account banned" dialog with the reason, the end date, and a "Log out and continue as guest" button.
+- Makes the **Admin** nav tab open `/admin/`.
+- Refreshes `moderation.js` every 60 seconds and when the tab becomes visible.
+
+A ban matches when **any** of these is true:
+
+- the profile's player ID equals a `playerId` ban,
+- the lowercase username equals a `username` ban,
+- SHA-256 of the lowercase, trimmed email equals an `email` ban.
+
+`moderation.js` contains only **active** bans (with their expiry time), badges, and the notice. Ban history and expired/lifted records stay in the admin's browser, never in the published file.
+
+## Files
+
+### Add-on source files (in this repo)
+
+| File | Purpose |
+| --- | --- |
+| `site/admin/index.html` | Admin panel page (`/admin/`). |
+| `site/admin/admin.css` | Panel styles built on the site's `style.css` variables and components. |
+| `site/admin/admin.js` | Panel logic: gate, tabs, bans, roles, notice, download/import/publish state. |
+| `site/admin-addon.js` | Site-side add-on loaded by `index.html`: badges, notice, ban modal, admin tab redirect, refresh. |
+| `site/moderation.js` | Starter (empty) published data file. |
+| `scripts/patch-live.mjs` | Applies the small additive hooks to fresh copies of the live `index.html` and `script.js`. Idempotent. |
+| `scripts/build.mjs` | Validates `site/` and builds `chess-arena-admin-worker.zip` (byte-for-byte reproducible). |
+| `.github/workflows/build-release.yml` | Fetches the live site files, patches them, builds the zip, commits it, and updates the release. |
+
+### Hooks added to the live files
+
+`index.html` — one added line after `script.js`:
+
+```html
+<script src="admin-addon.js"></script>
+```
+
+`script.js` — three additive changes, nothing removed:
+
+1. `mergeBadgeGrants(a, b)` helper next to the grants state, and the `badges.js` load line merges grants instead of replacing them.
+2. In the auth submit handler, an awaited `window.ChessArenaBeforeLogin(...)` hook runs before an account is created or logged in. If it returns a message, the login/signup is denied with that message.
+3. A `window.ChessArena` bridge at the end of the file: `state()`, `setGrants(next)`, `refresh()` for the add-on.
+
+All other live files (`style.css`, `bot.js`, `offline1v1.js`) are included unchanged in the zip.
+
+### Zip layout (10 files, at the top level)
+
+```
+index.html
+style.css
+bot.js
+offline1v1.js
+script.js
+admin-addon.js
+moderation.js
+admin/index.html
+admin/admin.css
+admin/admin.js
+```
+
+## Build it yourself
+
+Requirements: Node.js 18+ (no dependencies).
+
+```bash
+# 1. Put fresh copies of the live files in site/:
+#    index.html (from /), style.css, bot.js, offline1v1.js, script.js
+# 2. Apply the additive hooks (safe to re-run):
+node scripts/patch-live.mjs
+# 3. Build and validate the zip:
+node scripts/build.mjs
+```
+
+On a clean checkout, fetch the live files first:
+
+```bash
+U=https://chessarena.adipatel03.workers.dev
+curl -fsSL "$U/" -o site/index.html
+curl -fsSL "$U/style.css" -o site/style.css
+curl -fsSL "$U/bot.js" -o site/bot.js
+curl -fsSL "$U/offline1v1.js" -o site/offline1v1.js
+curl -fsSL "$U/script.js" -o site/script.js
+node scripts/patch-live.mjs
+node scripts/build.mjs
+```
+
+(That is exactly what the GitHub Actions workflow does.)
+
+## Notes and limitations
+
+- **No backend.** The panel gate checks the same admin email hashes as the site (`ADMINS` in `script.js`) plus the account password, and the site add-on enforces bans in the browser. This is access control for a static site, not server-side security. No secrets are stored in the panel or in `moderation.js`.
+- **Client-side bans can be bypassed.** A determined banned player can clear the site's `localStorage`, use a private window or another browser, or block `moderation.js`. Bans by username, player ID and email stop normal use and casual evasion. Strong enforcement would need a server-side check (a Worker with D1/KV), which this add-on deliberately does not include.
+- **Admin data is per-browser.** Draft, ban history and the activity log live in the admin's `localStorage`/`sessionStorage`. They are not shared between admins or devices; use **Download** / **Import** to move data.
+- **`moderation.js` is public.** It never contains email addresses (only hashes), but banned usernames/player IDs, ban reasons and the notice text are visible to anyone who opens the file.
+- **Changing the admin list.** Edit `ADMINS` in `script.js` (SHA-256 hex of the lowercase email) and rebuild. The panel reads `ADMINS`/`ROLES` from `script.js` at runtime, so it follows the site.
+- **Legacy `badges.js`.** The site's old `badges.js` loader returns 404 on the live site; it is left untouched. Roles tab has a "Download badges.js only (legacy)" link if you still want the old single-file badges format.
+- **Old in-page admin tab.** The previous admin view inside `script.js` is still in the code but its nav tab now redirects to `/admin/`.
