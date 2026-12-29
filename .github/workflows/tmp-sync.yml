@@ -1,0 +1,47 @@
+name: Temp sync
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Apply bundle
+        run: node tmp/sync/apply.mjs
+
+      - name: Fetch live Chess Arena files
+        run: |
+          set -euo pipefail
+          U=https://chessarena.adipatel03.workers.dev
+          mkdir -p site/admin
+          curl -fsSL --retry 3 "$U/" -o site/index.html
+          curl -fsSL --retry 3 "$U/style.css" -o site/style.css
+          curl -fsSL --retry 3 "$U/bot.js" -o site/bot.js
+          curl -fsSL --retry 3 "$U/offline1v1.js" -o site/offline1v1.js
+          curl -fsSL --retry 3 "$U/script.js" -o site/script.js
+
+      - name: Patch live files and build zip
+        run: |
+          set -euo pipefail
+          node scripts/patch-live.mjs
+          node scripts/build.mjs
+
+      - name: Commit synced files
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md site scripts worker chess-arena-admin-worker.zip
+          if git diff --cached --quiet; then echo "Nothing to commit."; else git commit -m "Account email on admin gate, real-opponent group scoring"; git push; fi
