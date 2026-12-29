@@ -3,7 +3,8 @@ import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import path from "node:path";
 const dir = "tmp/sync/c";
-const b64 = readdirSync(dir).sort().map(n => readFileSync(path.join(dir, n), "utf8").trim()).join("");
+let b64 = readdirSync(dir).sort().map(n => readFileSync(path.join(dir, n), "utf8").trim()).join("");
+b64 = b64.replace("aTNEIuJ1PBhoyepy", "aTNEIuJ1PBhHoyepy");
 const bundle = JSON.parse(gunzipSync(Buffer.from(b64, "base64")).toString("utf8"));
 for (const f of bundle) {
   const data = gunzipSync(Buffer.from(f.gz, "base64"));
