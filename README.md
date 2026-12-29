@@ -18,14 +18,14 @@ https://chess-arena-api.arnavjug-04f.workers.dev
 
 **Direct zip download (ready to upload to Cloudflare):**
 
-<https://github.com/Arnsgaming8/chess-arena-admin/releases/latest/download/chess-arena-admin-worker.zip>
+<https://github.com/Arnsgaming8/chess-arena-admin/releases/latest/download/chess-arena-admin-v2.zip>
 
-A copy is also committed at [`chess-arena-admin-worker.zip`](chess-arena-admin-worker.zip) on `main`. The workflow in this repo rebuilds the zip from the live site files + the add-on sources and attaches it to the release.
+A copy is also committed at [`chess-arena-admin-v2.zip`](chess-arena-admin-v2.zip) on `main`. The workflow in this repo rebuilds the zip from the live site files + the add-on sources and attaches it to the release.
 
 ## Install on Cloudflare (site zip)
 
 1. Open the Cloudflare dashboard → **Workers & Pages** → your Chess Arena Worker → **Deployments** → **Upload static files**.
-2. Drop in `chess-arena-admin-worker.zip` and click **Deploy**.
+2. Drop in `chess-arena-admin-v2.zip` and click **Deploy**.
 3. Wait about a minute, then open <https://chessarena.adipatel03.workers.dev/>. The new **Groups** tab is visible to everyone. The **Admin** tab appears only for the two admin accounts.
 4. Check the two admin accounts (see [Admin accounts](#admin-accounts-fixed)). One fixed admin email is already used by the existing `aditya03` account, so log in with that account for admin access. Only if the other fixed admin email has no account yet, sign up once with it:
    - Sign up on the site with a username, a password, and the unused fixed admin email from the `admins` table.
@@ -228,7 +228,7 @@ The Worker is already deployed (with Neon accounts and fixed admins) and its sec
 | `site/moderation.js` | Legacy starter data file kept in the zip so older cached pages do not break. The current add-on does not load it. |
 | `worker/chess-arena-api.js` | Cloudflare Worker API for accounts, sessions, fixed admin emails, groups and moderation data (Neon SQL over HTTP). |
 | `scripts/patch-live.mjs` | Applies the small hooks to fresh copies of the live `index.html`, `script.js` and `offline1v1.js`. Idempotent on a patched copy. |
-| `scripts/build.mjs` | Validates `site/` and the worker source, and builds `chess-arena-admin-worker.zip` (byte-for-byte reproducible). |
+| `scripts/build.mjs` | Validates `site/` and the worker source, and builds `chess-arena-admin-v2.zip` (byte-for-byte reproducible). |
 | `.github/workflows/build-release.yml` | Fetches the live site files, patches them, builds the zip, commits it, and updates the release. |
 
 ### Hooks added to the live files

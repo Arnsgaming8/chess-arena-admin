@@ -1,4 +1,4 @@
-// Builds chess-arena-admin-worker.zip from the static site in site/.
+// Builds chess-arena-admin-v2.zip from the static site in site/.
 // The zip has all files at the top level so Cloudflare's
 // "Deployments -> Upload static files" accepts it directly.
 // Usage: node scripts/build.mjs
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const siteDir = path.join(root, "site");
-const outFile = path.join(root, "chess-arena-admin-worker.zip");
+const outFile = path.join(root, "chess-arena-admin-v2.zip");
 
 const REQUIRED = [
   "index.html", "style.css", "bot.js", "offline1v1.js", "script.js",
