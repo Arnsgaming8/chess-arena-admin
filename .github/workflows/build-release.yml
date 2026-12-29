@@ -1,6 +1,6 @@
 name: Build worker zip
 
-# Rebuilds chess-arena-admin-worker.zip from the live Chess Arena site files
+# Rebuilds chess-arena-admin-v2.zip from the live Chess Arena site files
 # plus the add-on sources in this repo, commits the zip to main, and updates
 # the v1 release asset (direct download link).
 on:
@@ -53,11 +53,11 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add chess-arena-admin-worker.zip
+          git add chess-arena-admin-v2.zip
           if git diff --cached --quiet; then
             echo "Zip is already up to date."
           else
-            git commit -m "Update built chess-arena-admin-worker.zip [skip ci]"
+            git commit -m "Update built chess-arena-admin-v2.zip [skip ci]"
             git push
           fi
 
@@ -68,10 +68,10 @@ jobs:
           set -euo pipefail
           NOTES="Ready-to-import Cloudflare Worker zip: the Chess Arena site with accounts in Neon, fixed admin accounts (/admin/) and the Groups tab (group score from online and Offline 1v1 games). The /admin/ panel saves bans, role badges and the site notice straight to Neon (no moderation.js or badges.js download needed)."
           if gh release view v1 >/dev/null 2>&1; then
-            gh release upload v1 chess-arena-admin-worker.zip --clobber
+            gh release upload v1 chess-arena-admin-v2.zip --clobber
             gh release edit v1 --notes "$NOTES"
           else
-            gh release create v1 chess-arena-admin-worker.zip \
+            gh release create v1 chess-arena-admin-v2.zip \
               --title "Chess Arena admin add-on" \
               --notes "$NOTES"
           fi
