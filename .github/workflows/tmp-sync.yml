@@ -63,5 +63,5 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md site scripts worker chess-arena-admin-worker.zip .github/workflows/build-release.yml
+          git add README.md site scripts worker chess-arena-admin-worker.zip
           if git diff --cached --quiet; then echo "Nothing to commit."; else git commit -m "Admin panel saves bans, role badges and notice in Neon (no moderation.js or badges.js download)"; git push; fi
