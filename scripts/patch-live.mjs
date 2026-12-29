@@ -87,6 +87,12 @@ await patch("site/script.js", [
     done: `badgeGrants = window.ARENA_BADGES || {}`
   },
   {
+    label: "do not load badges.js (badges come from the API through admin-addon.js)",
+    find: `load("badges.js?" + Date.now()).then(() => { badgeGrants = window.ARENA_BADGES || {}; syncBadgeGrants(); }).catch(() => {}).then(identity).then(renderExtras);\n`,
+    replace: `/* Chess Arena accounts hook: badges.js is no longer loaded; badges come from the API through admin-addon.js */\nPromise.resolve().then(identity).then(renderExtras);\n`,
+    done: `badges.js is no longer loaded`
+  },
+  {
     label: "auth handler: accounts in Neon (accounts.js) + ban hook",
     find:
       `  if (authMode === "signup") {\n` +

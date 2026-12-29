@@ -1,6 +1,7 @@
 /*!
  * Chess Arena — API Worker (Cloudflare Worker + Neon Postgres)
- * Stores site accounts, account sessions, fixed admin emails and player groups.
+ * Stores site accounts, account sessions, fixed admin emails, player groups and
+ * moderation data (bans, role badges, site notice).
  * Secret: NEON_DATABASE_URL (Neon pooled connection string).
  * Uses Neon SQL over HTTP via fetch; no npm dependencies.
  *
@@ -12,6 +13,10 @@
  *   POST /api/accounts/sync    (Bearer token) { profile }           -> { profile }
  * Admin (fixed list in the admins table; no API can add or remove admins):
  *   GET  /api/admin/check      (Bearer token)                       -> { admin, signedIn, email, name }
+ * Moderation (bans, role badges, site notice; saved in Neon):
+ *   GET  /api/moderation       (public, active data only)           -> { data, meta }
+ *   GET  /api/admin/moderation (Bearer admin token)                 -> { data, meta } (full ban history)
+ *   POST /api/moderation       (Bearer admin token) { data }        -> { data, meta }
  * Groups:
  *   GET  /api/groups?player= | POST /api/groups/create | /join | /leave | /delete | /result
  */
@@ -24,6 +29,9 @@ const CORS = {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/, PLAYER_RE = /^[0-9a-f]{16}$/, USERNAME_RE = /^[\w-]{3,18}$/;
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", MAX_OWNED = 5, MAX_MEMBERS = 100, MAX_LIST = 100;
 const PBKDF2_ITERATIONS = 25000, PASSWORD_MIN = 6, PASSWORD_MAX = 200, SESSION_DAYS = 30, MAX_PROFILE_CHARS = 60000;
+const MOD_ROLES = ["Verified", "Owner", "CEO", "COO", "CIO", "CTO", "Co-CEO", "Co-COO", "Lead Dev", "Admin"];
+const BAN_TYPES = ["username", "playerid", "email"];
+const MAX_MODERATION_CHARS = 200000, MAX_GRANTS = 500, MAX_BANS = 500, TS_MAX = 9007199254740991;
 const textEncoder = new TextEncoder();
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" } });
@@ -143,6 +151,78 @@ async function sessionAccount(env, request) {
 
 /* ---------- admins (fixed list; read only) ---------- */
 const adminExists = async (env, email) => !!email && (await query(env, "select 1 from admins where email = $1", [email])).length > 0;
+async function adminSession(env, request) {
+  const sess = await sessionAccount(env, request);
+  if (!sess) return { status: 401, error: "Log in with an admin account to continue." };
+  if (!(await adminExists(env, sess.email))) return { status: 403, error: "Admin access is required." };
+  return { sess };
+}
+
+/* ---------- moderation data (bans, role badges, site notice) ---------- */
+function parseJsonValue(v, fallback) {
+  if (v === null || v === undefined) return fallback;
+  if (typeof v !== "string") return v;
+  try { const x = JSON.parse(v); return x === null || x === undefined ? fallback : x; } catch (e) { return fallback; }
+}
+function cleanReason(v) { return String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160); }
+function cleanModeration(raw) {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const grants = {};
+  if (src.grants && typeof src.grants === "object" && !Array.isArray(src.grants)) {
+    for (const [id, roles] of Object.entries(src.grants).slice(0, MAX_GRANTS)) {
+      const key = String(id).trim().toLowerCase();
+      if (!PLAYER_RE.test(key) || !Array.isArray(roles)) continue;
+      const clean = MOD_ROLES.filter(r => roles.includes(r));
+      if (clean.length) grants[key] = clean;
+    }
+  }
+  const now = Date.now();
+  const bans = [];
+  if (Array.isArray(src.bans)) {
+    for (const b of src.bans.slice(0, MAX_BANS)) {
+      if (!b || typeof b !== "object") continue;
+      const rawType = String(b.type || "").toLowerCase();
+      if (!BAN_TYPES.includes(rawType)) continue;
+      const type = rawType === "playerid" ? "playerId" : rawType;
+      const value = String(b.value || "").trim().toLowerCase();
+      if (type === "username" && !USERNAME_RE.test(value)) continue;
+      if (type === "playerId" && !PLAYER_RE.test(value)) continue;
+      if (type === "email" && !/^[0-9a-f]{64}$/.test(value)) continue;
+      const createdAt = clampInt(b.createdAt, 0, TS_MAX, now) || now;
+      bans.push({
+        id: cleanName(b.id, 32) || ("b" + hex(crypto.getRandomValues(new Uint8Array(4)))),
+        type, value,
+        label: cleanName(b.label, 80) || value,
+        reason: cleanReason(b.reason) || "No reason was given.",
+        createdAt,
+        createdBy: cleanName(b.createdBy, 24),
+        expiresAt: b.expiresAt ? clampInt(b.expiresAt, 0, TS_MAX, null) : null,
+        liftedAt: b.liftedAt ? clampInt(b.liftedAt, 0, TS_MAX, null) : null,
+        liftedBy: b.liftedBy ? cleanName(b.liftedBy, 24) : null
+      });
+    }
+  }
+  let notice = null;
+  if (src.notice && typeof src.notice === "object" && src.notice.enabled) {
+    const text = cleanReason(src.notice.text).slice(0, 240);
+    if (text) notice = { enabled: true, text, updatedAt: clampInt(src.notice.updatedAt, 0, TS_MAX, now) || now, updatedBy: cleanName(src.notice.updatedBy, 24) };
+  }
+  return { grants, bans, notice };
+}
+function activeModeration(full) {
+  const now = Date.now();
+  return {
+    grants: full.grants || {},
+    bans: (full.bans || []).filter(b => !b.liftedAt && (!b.expiresAt || Number(b.expiresAt) > now)),
+    notice: full.notice && full.notice.enabled && full.notice.text ? full.notice : null
+  };
+}
+async function readModeration(env) {
+  const r = (await query(env, "select grants, bans, notice, floor(extract(epoch from updated_at) * 1000)::bigint as updated_at_ms, updated_by from moderation where id = 1"))[0];
+  if (!r) return { data: { grants: {}, bans: [], notice: null }, meta: { updatedAt: null, updatedBy: "" } };
+  const data = cleanModeration({ grants: parseJsonValue(r.grants, {}), bans: parseJsonValue(r.bans, []), notice: parseJsonValue(r.notice, null) });
+  return { data, meta: { updatedAt: Number(r.updated_at_ms) || null, updatedBy: r.updated_by || "" } };
+}
 
 /* ---------- groups ---------- */
 async function listGroups(env, playerId) {
@@ -239,6 +319,28 @@ export default {
         if (!sess) return json({ admin: false, signedIn: false });
         const admin = !!sess.email && (await adminExists(env, sess.email));
         return json({ admin, signedIn: true, email: sess.email, name: sess.name });
+      }
+      /* ---------- moderation data (bans, role badges, site notice) ---------- */
+      if (path === "/api/moderation" && request.method === "GET") {
+        const full = await readModeration(env);
+        return json({ ok: true, data: activeModeration(full.data), meta: full.meta });
+      }
+      if (path === "/api/admin/moderation" && request.method === "GET") {
+        const auth = await adminSession(env, request);
+        if (auth.error) return fail(auth.error, auth.status);
+        const full = await readModeration(env);
+        return json({ ok: true, data: full.data, meta: full.meta });
+      }
+      if (path === "/api/moderation" && request.method === "POST") {
+        const auth = await adminSession(env, request);
+        if (auth.error) return fail(auth.error, auth.status);
+        const body = await readBody(request);
+        const raw = body && body.data && typeof body.data === "object" && !Array.isArray(body.data) ? body.data : body;
+        if (JSON.stringify(raw).length > MAX_MODERATION_CHARS) return fail("Moderation data is too large.", 413);
+        const data = cleanModeration(raw);
+        const by = cleanName(auth.sess.name || auth.sess.email || "admin", 24);
+        const saved = (await query(env, "insert into moderation (id, grants, bans, notice, updated_at, updated_by) values (1, $1::jsonb, $2::jsonb, $3::jsonb, now(), $4) on conflict (id) do update set grants = excluded.grants, bans = excluded.bans, notice = excluded.notice, updated_at = now(), updated_by = excluded.updated_by returning floor(extract(epoch from updated_at) * 1000)::bigint as updated_at_ms, updated_by", [JSON.stringify(data.grants), JSON.stringify(data.bans), data.notice ? JSON.stringify(data.notice) : null, by]))[0];
+        return json({ ok: true, data, meta: { updatedAt: Number(saved && saved.updated_at_ms) || Date.now(), updatedBy: (saved && saved.updated_by) || by } });
       }
       /* Admin emails are fixed. Old add/remove/list routes are closed. */
       if (path === "/api/admins" || path.startsWith("/api/admins/")) {

@@ -483,7 +483,8 @@ $("#grantFile").onclick = () => {
 };
 document.addEventListener("click", e => { if (e.target.closest("[data-view],#accountBtn,#logo")) identity().then(renderExtras); });
 $("#authForm").addEventListener("submit", () => setTimeout(() => identity().then(renderExtras), 500));
-load("badges.js?" + Date.now()).then(() => { badgeGrants = window.ARENA_BADGES || {}; syncBadgeGrants(); }).catch(() => {}).then(identity).then(renderExtras);
+/* Chess Arena accounts hook: badges.js is no longer loaded; badges come from the API through admin-addon.js */
+Promise.resolve().then(identity).then(renderExtras);
 renderMenus();
 const join = new URLSearchParams(location.search).get("join");
 if (join) { history.replaceState(null, "", location.pathname); online(join); }

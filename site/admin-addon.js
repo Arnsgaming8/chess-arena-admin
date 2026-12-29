@@ -3,21 +3,21 @@
  * Drop-in script for the Chess Arena Cloudflare Worker static site.
  *
  * Adds on top of the existing site code:
- *   - Role badges published by the admin panel (moderation.js)
+ *   - Role badges saved by the admin panel (in Neon)
  *   - A dismissible site notice banner
  *   - Account bans by username, email or player ID
  *   - Shows the "Admin" tab only to accounts whose account email is one of the
  *     fixed admin emails (stored in Neon, checked through the Chess Arena API
  *     Worker with the account's session) and sends it to /admin/
  *
- * It loads moderation.js next to index.html and reloads it every 60 seconds.
+ * It reads bans, badges and the notice from GET /api/moderation on every page
+ * load and refreshes them every 60 seconds. No static data file is loaded.
  */
 (() => {
   "use strict";
   if (window.__chessArenaAdminAddon) return;
   window.__chessArenaAdminAddon = true;
 
-  const DATA_FILE = "moderation.js";
   const REFRESH_MS = 60000;
   const NOTICE_KEY = "caNoticeDismissed";
   const GLOBAL_ROLES = ["Verified", "Owner", "CEO", "COO", "CIO", "CTO", "Co-CEO", "Co-COO", "Lead Dev", "Admin"];
@@ -94,24 +94,21 @@
 `;
   document.head.appendChild(style);
 
-  /* ---------- published moderation data ---------- */
-  function readGlobals() {
-    const notice = window.ARENA_NOTICE && typeof window.ARENA_NOTICE === "object" ? window.ARENA_NOTICE : null;
-    return {
-      grants: window.ARENA_BADGES && typeof window.ARENA_BADGES === "object" ? window.ARENA_BADGES : {},
-      bans: Array.isArray(window.ARENA_BANS) ? window.ARENA_BANS.filter(b => b && typeof b === "object") : [],
-      notice: notice && notice.enabled && String(notice.text || "").trim() ? notice : null
-    };
-  }
-  let moderated = readGlobals();
+  /* ---------- live moderation data (saved in Neon through the API Worker) ---------- */
+  let moderated = { grants: {}, bans: [], notice: null };
 
   async function loadModeration() {
     try {
-      const res = await fetch(`${DATA_FILE}?t=${Date.now()}`, { cache: "no-store" });
-      if (!res.ok) throw new Error("missing");
-      const code = await res.text();
-      new Function(code)();
-      moderated = readGlobals();
+      const res = await fetch(`${API_BASE}/api/moderation?t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("bad status");
+      const json = await res.json();
+      const d = json && json.data && typeof json.data === "object" ? json.data : {};
+      const notice = d.notice && typeof d.notice === "object" && d.notice.enabled && String(d.notice.text || "").trim() ? d.notice : null;
+      moderated = {
+        grants: d.grants && typeof d.grants === "object" && !Array.isArray(d.grants) ? d.grants : {},
+        bans: Array.isArray(d.bans) ? d.bans.filter(b => b && typeof b === "object") : [],
+        notice
+      };
     } catch (e) { /* keep the previous data (or defaults) */ }
     return moderated;
   }
@@ -137,7 +134,7 @@
   function applyGrants() {
     const b = bridge();
     if (!b || typeof b.setGrants !== "function") return;
-    /* moderation.js is the source of truth for roles: additions and removals both apply. */
+    /* The database moderation data is the source of truth for roles: additions and removals both apply. */
     const next = mergeGrants(moderated.grants);
     const json = JSON.stringify(next);
     if (json === lastGrantsJson) return;
@@ -299,7 +296,6 @@
   }, true);
 
   /* ---------- boot ---------- */
-  if (typeof window.ARENA_BADGES !== "undefined" || typeof window.ARENA_BANS !== "undefined") moderated = readGlobals();
   applyState();
   refreshAll().then(() => {
     setInterval(() => { if (!document.hidden) refreshAll(); }, REFRESH_MS);

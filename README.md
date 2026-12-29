@@ -5,10 +5,10 @@ Add-ons for the **Chess Arena** Cloudflare Worker site
 
 - **Accounts in Neon.** Every account created on the site is stored in Neon Postgres through the API Worker. Sign-up creates the account there, login checks the password there, and profile data (ratings, records, games, player ID, friends) syncs to the account after it changes. An account works on any device.
 - **Fixed admin accounts.** Only two accounts can have admin abilities. Their emails are stored in the `admins` table in Neon and are not repeated in this public file. An account gets the **Admin** tab on the site and can open **`/admin/`** only when its account email is one of those two. Nobody can add or remove admins: the Admins tab, the "Save email" box and the first-admin setup are removed, and the API refuses every admin add/remove/list request.
-- **Admin panel at `/admin/`** — ban/unban players, grant role badges, publish a site notice and see a local activity log.
+- **Admin panel at `/admin/`** — ban/unban players, grant role badges, set a site notice and see a local activity log. Changes save to Neon and go live right away; there is no `moderation.js` or `badges.js` file to download or upload.
 - **Groups** — players create groups or join them with a 6-letter code. Each win by a member adds **+1** to the group score, each loss subtracts **1**, draws add 0.
 
-Accounts, sessions, the admin list and groups are stored in a small API Worker (`chess-arena-api`) that talks to Neon. That API Worker is already deployed and updated for this version at:
+Accounts, sessions, the admin list, groups and moderation data (bans, role badges, site notice) are stored in a small API Worker (`chess-arena-api`) that talks to Neon. That API Worker is already deployed and updated for this version at:
 
 ```
 https://chess-arena-api.arnavjug-04f.workers.dev
@@ -36,7 +36,7 @@ A copy is also committed at [`chess-arena-admin-worker.zip`](chess-arena-admin-w
 
 > **Important:** Make the two admin accounts soon after you upload the zip. Chess Arena does not send verification emails, so whoever first signs up with one of those emails gets that admin account. The emails are unique in the database: a second account cannot use the same email.
 
-The API Worker is already live and updated for Neon accounts and fixed admins, so the zip works right after upload. You only need to redeploy the API Worker if you change `worker/chess-arena-api.js` or point it at another Neon database (see [API Worker and database](#api-worker-and-database)).
+The API Worker is already live and updated for Neon accounts, fixed admins, groups and moderation data, so the zip works right after upload. You only need to redeploy the API Worker if you change `worker/chess-arena-api.js` or point it at another Neon database (see [API Worker and database](#api-worker-and-database)).
 
 ## Admin accounts (fixed)
 
@@ -85,7 +85,7 @@ Open the **Groups** tab in the site navigation.
 
 Open **`/admin/`** (or the **Admin** tab). Tabs:
 
-- **Overview** — counts, publish state, how publishing works, recent changes.
+- **Overview** — counts, save status, how changes go live, recent changes.
 - **Bans** — ban a player by username, player ID or email (email is stored as a SHA-256 hash only), with a reason and duration (1 hour, 1 day, 7 days, 30 days, or permanent). Lift or re-ban from the list.
 - **Roles** — grant role badges (Verified, Owner, CEO, …) to a player ID.
 - **Notice** — publish or hide a short site notice.
@@ -93,15 +93,15 @@ Open **`/admin/`** (or the **Admin** tab). Tabs:
 
 There is no Admins tab: admin accounts are fixed (see above).
 
-### Publishing moderation data
+### Saving moderation data
 
-Bans, roles and the notice are still **static**: they live in `moderation.js`, not in the database. The panel does not publish them by itself:
+Bans, role badges and the site notice are stored in the `moderation` table in Neon. The panel saves them through the API Worker with the admin session token; nothing is downloaded or uploaded.
 
-1. Click **Download moderation.js** (Overview, the green banner, or the hero button).
-2. Put the downloaded `moderation.js` next to `index.html` in the site zip, replacing the old `moderation.js`.
-3. Upload the zip to the Worker again (Deployments → Upload static files → Deploy).
+1. Change a ban, badge or the notice in the panel. It saves by itself in a moment, or click **Save changes**.
+2. The status card shows **Saving…**, then **All changes are live** with the save time and admin name. If a save fails, it shows **Not saved** and keeps your change so you can press **Save changes** again.
+3. The site reads the active data from `GET /api/moderation` on every page load and refreshes it every 60 seconds, so changes apply on the next load and reach open tabs within a minute.
 
-The site loads `moderation.js` on every page load and refreshes it every 60 seconds, so bans, badges and notices apply on the next load and reach open tabs within a minute. **Import file** and **Reload live file** on the Overview tab help you move or reset the draft. Accounts, sessions, admin checks and groups talk to the database.
+There is no **Download**, **Import**, **Reload live file** or legacy badges button. The full ban history (including lifted and expired bans) is kept in the database and is loaded into the panel when it opens, so both admins see the same records. The public `GET /api/moderation` response holds only active bans, role badges and an enabled notice.
 
 ## API Worker and database
 
@@ -159,9 +159,18 @@ create table if not exists group_members (
   primary key (group_id, player_id)
 );
 create index if not exists group_members_player_idx on group_members (player_id);
+
+create table if not exists moderation (
+  id integer primary key check (id = 1),
+  grants jsonb not null default '{}'::jsonb,  -- { "<16-char player ID>": ["Verified", ...] }
+  bans jsonb not null default '[]'::jsonb,    -- full ban history (each ban has an id)
+  notice jsonb,                               -- { enabled: true, text, updatedAt, updatedBy } or null
+  updated_at timestamptz not null default now(),
+  updated_by text not null default ''
+);
 ```
 
-Admin emails are lower-case and fixed (they are not listed in this public repository). Groups are stored by the site's 16-character hex player ID.
+Admin emails are lower-case and fixed (they are not listed in this public repository). Groups are stored by the site's 16-character hex player ID. Moderation data is one row (`id = 1`); when the row is missing the API returns empty grants, an empty ban list and no notice.
 
 ### API routes
 
@@ -175,6 +184,9 @@ Admin emails are lower-case and fixed (they are not listed in this public reposi
 | POST | `/api/accounts/sync` | `Authorization: Bearer <token>`, `{ profile }` — clean and save the profile data on the account. The account name and email are never changed by sync. |
 | GET | `/api/admin/check` | `Authorization: Bearer <token>` — `{ admin, signedIn, email, name }`. `admin` is true only when the account's email is one of the fixed admin emails. Without a valid session it returns `{ admin: false, signedIn: false }`. |
 | any | `/api/admins`, `/api/admins/*` | Always `403`. Admin accounts are fixed; there is no add, remove or list route. |
+| GET | `/api/moderation` | Public active moderation data for the site: `{ data: { grants, bans, notice }, meta }`. Only bans that are not lifted and not expired; `notice` is null when off. |
+| GET | `/api/admin/moderation` | `Authorization: Bearer <admin token>` — full moderation data for the admin panel, including lifted and expired ban history. Missing session returns `401`; non-admin returns `403`. |
+| POST | `/api/moderation` | `Authorization: Bearer <admin token>`, `{ data: { grants, bans, notice } }` — clean and save the moderation data in Neon and return the saved data with `meta`. Missing session returns `401`; non-admin returns `403`; data over 200,000 characters returns `413`. |
 | GET | `/api/groups?player=` | Groups ranked by score; `player` adds `mine`, `isOwner` and the join `code` for groups that player is in. |
 | POST | `/api/groups/create` | `{ name, playerId, playerName }` — create a group and join it. |
 | POST | `/api/groups/join` | `{ code, playerId, playerName }` — join by code. |
@@ -211,11 +223,11 @@ The Worker is already deployed (with Neon accounts and fixed admins) and its sec
 | `site/accounts.js` | Site-side accounts: signup/login against Neon, session token, profile sync, migration of old browser accounts, boot check. |
 | `site/admin/index.html` | Admin panel page (`/admin/`) with the access gate and tabs. |
 | `site/admin/admin.css` | Panel styles built on the site's `style.css` variables and components. |
-| `site/admin/admin.js` | Panel logic: token-based gate, tabs, bans, roles, notice, download/import/publish state. |
-| `site/admin-addon.js` | Site-side add-on loaded by `index.html`: badges, notice, ban modal, admin check + Admin tab, refresh. |
+| `site/admin/admin.js` | Panel logic: token-based gate, tabs, bans, roles, notice, direct save to Neon and load through the API Worker. |
+| `site/admin-addon.js` | Site-side add-on loaded by `index.html`: badges, notice, ban modal, admin check + Admin tab, refresh (reads `GET /api/moderation`). |
 | `site/groups.js` | Site-side groups add-on loaded by `index.html`: Groups tab, group list, create/join/leave/delete, game-end result hook, toast. |
-| `site/moderation.js` | Starter (empty) published data file. |
-| `worker/chess-arena-api.js` | Cloudflare Worker API for accounts, sessions, fixed admin emails and groups (Neon SQL over HTTP). |
+| `site/moderation.js` | Legacy starter data file kept in the zip so older cached pages do not break. The current add-on does not load it. |
+| `worker/chess-arena-api.js` | Cloudflare Worker API for accounts, sessions, fixed admin emails, groups and moderation data (Neon SQL over HTTP). |
 | `scripts/patch-live.mjs` | Applies the small hooks to fresh copies of the live `index.html`, `script.js` and `offline1v1.js`. Idempotent on a patched copy. |
 | `scripts/build.mjs` | Validates `site/` and the worker source, and builds `chess-arena-admin-worker.zip` (byte-for-byte reproducible). |
 | `.github/workflows/build-release.yml` | Fetches the live site files, patches them, builds the zip, commits it, and updates the release. |
@@ -239,7 +251,7 @@ The Worker is already deployed (with Neon accounts and fixed admins) and its sec
 1. `save()` also calls `window.ChessArenaOnProfileSave()` so `accounts.js` syncs the profile to Neon.
 2. In the auth submit handler, the old browser-only signup/login block is replaced by a call to `window.ChessArenaAccounts.authenticate(...)`. The account is created or checked in Neon and the returned profile is saved locally. The ban hook (`window.ChessArenaBeforeLogin`) runs after a successful server login; a banned account is logged out at once.
 3. The logout button also calls `window.ChessArenaAccounts.logout()` to clear the Neon session.
-4. `mergeBadgeGrants(a, b)` and `syncBadgeGrants()` keep badges from `badges.js` and `moderation.js` separate and merged into `grants` (moderation removals apply).
+4. `mergeBadgeGrants(a, b)` and `syncBadgeGrants()` merge role badges into `grants`; `admin-addon.js` supplies them from the database. The old `badges.js` request is removed from the loader chain. The old in-page admin view in `script.js` stays hidden and unused.
 5. In `finish()`, after an online game is saved for a logged-in player, `window.ChessArenaOnGameEnd({ result, playerId, name, mode })` is called (groups scoring). Bot games and pass-and-play games do not call the hook.
 6. The old in-page admin flag is forced to `false`, so the old admin view stays hidden; the Admin tab is controlled by `admin-addon.js` using the Neon account check.
 7. A `window.ChessArena` bridge at the end of the file: `state()`, `setGrants(next)`, `refresh()`, `signOut()` and `ensureId`.
@@ -290,8 +302,8 @@ node scripts/build.mjs
 - **Admin accounts are fixed.** The API refuses add/remove/list requests and the panel has no admin management controls. Changing the list requires direct access to the Neon database. The old in-page admin view in `script.js` stays hidden and its old email-hash list (`ADMINS`) is no longer used for access.
 - **Sessions live in the browser.** The 30-day session token is kept in `localStorage`. Anyone who can use that browser profile (or reads its storage) is signed in as that account. Logging out deletes the session in Neon.
 - **Account profile data is sent by the browser.** Stats are cleaned on the server, but a player with developer tools can sync made-up ratings or records for their own account. Group results are also reported by the browser: a player can send any result to `/api/groups/result`. Only online games and Offline 1v1 games are reported by the site; bot games and pass-and-play games are not.
-- **Moderation data is still per-browser and static.** Bans, roles and the notice are kept in the panel's `localStorage` and published by downloading and uploading `moderation.js` with the zip. Accounts, sessions, admin checks and groups are live in Neon.
-- **Client-side bans can be bypassed.** Bans are checked in the browser from `moderation.js`. A determined banned player can clear `localStorage`, use a private window or another browser, or block the file. Bans stop normal use and casual evasion.
+- **Moderation data is live in Neon.** Bans, role badges and the notice are saved by the panel through the API Worker (`POST /api/moderation`) and read by the site from `GET /api/moderation`. Only admin accounts can save. The panel's activity log stays in the browser.
+- **Client-side bans can be bypassed.** Bans are checked in the browser using the data from `GET /api/moderation`. A determined banned player can clear `localStorage`, use a private window or another browser, or block the request. Bans stop normal use and casual evasion.
 - **No player directory in the panel.** Accounts are in Neon, but the panel does not list accounts; the Bans tab's profile picker only lists profiles saved in the current browser. To ban someone you need their username, player ID (shown in the game player strip and in Friends) or email address.
-- **`moderation.js` is public.** It never contains email addresses (only hashes), but banned usernames/player IDs, ban reasons and the notice text are visible to anyone who opens the file.
-- **Legacy `badges.js`.** The site's old `badges.js` loader returns 404 on the live site; it is left untouched. The Roles tab has a "Download badges.js only (legacy)" link if you still want the old single-file badges format.
+- **Moderation data is public.** `GET /api/moderation` never contains email addresses (only SHA-256 hashes), but banned usernames/player IDs, ban reasons, role badges and the notice text are visible to anyone who opens the API URL. Lifted and expired ban records are not returned publicly.
+- **No more `moderation.js` or `badges.js` downloads.** The admin panel has no download, import, reload or legacy badges buttons, and the site no longer requests `badges.js`. The static `moderation.js` in the zip is unused by the current add-on and kept only so old cached pages do not break.

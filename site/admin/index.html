@@ -50,20 +50,15 @@
     <!-- Admin panel (admin accounts only) -->
     <section class="view off" id="app">
 
-      <div id="dirtyBanner" class="dirty-banner off">
-        <b><span aria-hidden="true">●</span> <span id="dirtyText">Unpublished changes</span></b>
-        <button class="cta" id="dirtyDownload" type="button">⬇️ Download moderation.js</button>
-      </div>
-
       <!-- Overview -->
       <section class="tab-panel" data-panel="overview">
         <div class="hero">
           <div>
             <div class="eyebrow">CHESS ARENA ADMIN</div>
             <h1>Moderation center</h1>
-            <p>Ban or unban players, grant role badges, and publish a site notice. Changes go live after you download moderation.js and upload it with the site.</p>
+            <p>Ban or unban players, grant role badges, and set a site notice. Changes are saved to the database and go live for everyone right away.</p>
             <div class="row">
-              <button class="cta" id="heroDownload" type="button">Download moderation.js</button>
+              <button class="cta" id="heroSave" type="button">💾 Save changes</button>
               <button class="ghost" data-goto="users" data-focus="#banValue" type="button">Ban a player</button>
             </div>
           </div>
@@ -74,22 +69,19 @@
 
         <div class="grid2">
           <div class="card">
-            <h2>Publish changes</h2>
+            <h2>Save changes</h2>
             <p id="publishStatus" class="publish-status"></p>
             <div class="row2">
-              <button class="cta" id="downloadBtn" type="button">⬇️ Download moderation.js</button>
-              <button class="ghost" id="importBtn" type="button">📂 Import file</button>
-              <button class="ghost" id="reloadLiveBtn" type="button">↺ Reload live file</button>
-              <input type="file" id="importFile" class="off" accept=".js,.json,text/javascript,application/json">
+              <button class="cta" id="saveBtn" type="button">💾 Save changes</button>
             </div>
-            <p class="muted small-note">Put moderation.js next to index.html in your site zip, then upload the zip: Cloudflare → Workers &amp; Pages → your Worker → Deployments → Upload static files → Deploy.</p>
+            <p class="muted small-note">Changes save to the Neon database through the Chess Arena API Worker. Each change saves by itself; the button is there if you want to save again or retry.</p>
           </div>
           <div class="card">
-            <h2>How publishing works</h2>
-            <p class="how-step">1️⃣ <b>Download moderation.js</b> from this panel.</p>
-            <p class="how-step">2️⃣ <b>Add it to the site zip</b> in place of the old moderation.js, then upload the zip in Cloudflare.</p>
+            <h2>How changes go live</h2>
+            <p class="how-step">1️⃣ <b>Change a ban, badge or the notice</b> in this panel.</p>
+            <p class="how-step">2️⃣ <b>It saves to the database</b> in a moment. The status on the left shows when it is saved.</p>
             <p class="how-step">3️⃣ <b>Players get the update</b> the next time Chess Arena loads. Open pages refresh within a minute.</p>
-            <p class="muted small-note">moderation.js holds active bans only. Full ban history stays in this browser.</p>
+            <p class="muted small-note">No files to download or upload. Ban history is kept in the database for both admins.</p>
           </div>
         </div>
 
@@ -164,7 +156,7 @@
             <button class="ghost" id="grantClear" type="button">Clear roles</button>
           </div>
           <div class="error" id="grantError"></div>
-          <p class="muted small-note">Badges show next to the player's name in games and in friend lists. <button class="text-button" id="grantLegacy" type="button">Download badges.js only (legacy)</button></p>
+          <p class="muted small-note">Badges show next to the player's name in games and in friend lists. Changes go live right after they are saved.</p>
         </div>
         <div class="card">
           <h2>Players with badges</h2>
@@ -209,7 +201,7 @@
         <h1>Activity</h1>
         <div class="card">
           <h2>Local activity log</h2>
-          <p class="muted small-note">Only this browser keeps this history. It is not published in moderation.js.</p>
+          <p class="muted small-note">Only this browser keeps this history. Bans, badges and the notice are saved in the database.</p>
           <div class="row2"><button class="text-button" id="clearLog" type="button">Clear history</button></div>
           <div id="activityList"></div>
         </div>
@@ -231,7 +223,6 @@
 
   <div id="toast" class="toast off" role="status" aria-live="polite"></div>
 
-  <script src="../moderation.js"></script>
   <script src="admin.js"></script>
 </body>
 </html>
