@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - "site/admin-addon.js"
+      - "site/groups.js"
       - "site/moderation.js"
       - "site/admin/**"
       - "scripts/**"
@@ -69,5 +70,5 @@ jobs:
           else
             gh release create v1 chess-arena-admin-worker.zip \
               --title "Chess Arena admin add-on" \
-              --notes "Ready-to-import Cloudflare Worker zip: the Chess Arena site with the static admin panel add-on (/admin/)."
+              --notes "Ready-to-import Cloudflare Worker zip: the Chess Arena site with the admin panel add-on (/admin/) and the Groups tab."
           fi
