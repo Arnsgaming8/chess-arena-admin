@@ -1,0 +1,67 @@
+name: Temp sync
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Fetch and apply sync bundle
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://dpaste.com/6RMYDZ3S9.txt" -o /tmp/b1
+          sleep 10
+          curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://dpaste.com/84X46JNW2.txt" -o /tmp/b2
+          sleep 10
+          curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors "https://dpaste.com/HDKKWQVEZ.txt" -o /tmp/b3
+          cat /tmp/b1 /tmp/b2 /tmp/b3 | tr -d '\r\n ' > /tmp/bundle.b64
+          node -e '
+            const fs = require("fs"), zlib = require("zlib"), crypto = require("crypto"), path = require("path");
+            const b64 = fs.readFileSync("/tmp/bundle.b64", "utf8").replace(/\s+/g, "");
+            const bundle = JSON.parse(zlib.brotliDecompressSync(Buffer.from(b64, "base64")).toString("utf8"));
+            for (const f of bundle) {
+              const data = zlib.brotliDecompressSync(Buffer.from(f.gz, "base64"));
+              const sha = crypto.createHash("sha256").update(data).digest("hex");
+              if (sha !== f.sha) throw new Error("sha mismatch for " + f.path);
+              fs.mkdirSync(path.dirname(f.path), { recursive: true });
+              fs.writeFileSync(f.path, data);
+              console.log("wrote", f.path, data.length, "bytes");
+            }
+          '
+
+      - name: Fetch live Chess Arena files
+        run: |
+          set -euo pipefail
+          U=https://chessarena.adipatel03.workers.dev
+          mkdir -p site/admin
+          curl -fsSL --retry 3 "$U/" -o site/index.html
+          curl -fsSL --retry 3 "$U/style.css" -o site/style.css
+          curl -fsSL --retry 3 "$U/bot.js" -o site/bot.js
+          curl -fsSL --retry 3 "$U/offline1v1.js" -o site/offline1v1.js
+          curl -fsSL --retry 3 "$U/script.js" -o site/script.js
+
+      - name: Patch live files and build zip
+        run: |
+          set -euo pipefail
+          node scripts/patch-live.mjs
+          node scripts/build.mjs
+
+      - name: Commit synced files
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md site scripts worker chess-arena-admin-worker.zip .github/workflows/build-release.yml
+          if git diff --cached --quiet; then echo "Nothing to commit."; else git commit -m "Admin panel saves bans, role badges and notice in Neon (no moderation.js or badges.js download)"; git push; fi
