@@ -8,6 +8,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "site/accounts.js"
       - "site/admin-addon.js"
       - "site/groups.js"
       - "site/moderation.js"
@@ -65,7 +66,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          NOTES="Ready-to-import Cloudflare Worker zip: the Chess Arena site with the admin panel add-on (/admin/, admin emails in Neon) and the Groups tab (group score from online and Offline 1v1 games)."
+          NOTES="Ready-to-import Cloudflare Worker zip: the Chess Arena site with accounts in Neon, fixed admin accounts (/admin/) and the Groups tab (group score from online and Offline 1v1 games)."
           if gh release view v1 >/dev/null 2>&1; then
             gh release upload v1 chess-arena-admin-worker.zip --clobber
             gh release edit v1 --notes "$NOTES"
