@@ -4,7 +4,7 @@ Add-ons for the **Chess Arena** Cloudflare Worker site
 (<https://chessarena.adipatel03.workers.dev/>):
 
 - **Accounts in Neon.** Every account created on the site is stored in Neon Postgres through the API Worker. Sign-up creates the account there, login checks the password there, and profile data (ratings, records, games, player ID, friends) syncs to the account after it changes. An account works on any device.
-- **Fixed admin accounts.** Only two accounts can have admin abilities, for these emails: `adiamitpatel@gmail.com` and `princepateljayambe13@gmail.com`. They are stored in the `admins` table in Neon. An account gets the **Admin** tab on the site and can open **`/admin/`** only when its account email is one of those two. Nobody can add or remove admins: the Admins tab, the "Save email" box and the first-admin setup are removed, and the API refuses every admin add/remove/list request.
+- **Fixed admin accounts.** Only two accounts can have admin abilities. Their emails are stored in the `admins` table in Neon and are not repeated in this public file. An account gets the **Admin** tab on the site and can open **`/admin/`** only when its account email is one of those two. Nobody can add or remove admins: the Admins tab, the "Save email" box and the first-admin setup are removed, and the API refuses every admin add/remove/list request.
 - **Admin panel at `/admin/`** — ban/unban players, grant role badges, publish a site notice and see a local activity log.
 - **Groups** — players create groups or join them with a 6-letter code. Each win by a member adds **+1** to the group score, each loss subtracts **1**, draws add 0.
 
@@ -28,9 +28,9 @@ A copy is also committed at [`chess-arena-admin-worker.zip`](chess-arena-admin-w
 2. Drop in `chess-arena-admin-worker.zip` and click **Deploy**.
 3. Wait about a minute, then open <https://chessarena.adipatel03.workers.dev/>. The new **Groups** tab is visible to everyone. The **Admin** tab appears only for the two admin accounts.
 4. Create the two admin accounts right away (see [Admin accounts](#admin-accounts-fixed)):
-   - Sign up on the site with a username, a password, and the email `adiamitpatel@gmail.com`.
-   - Sign up again with another username and password, and the email `princepateljayambe13@gmail.com`.
-   - Use the exact email at signup. The email is saved on the account and cannot be changed later.
+   - Sign up on the site with a username, a password, and the **first** fixed admin email (the one in the `admins` table).
+   - Sign up again with another username and password, and the **second** fixed admin email.
+   - Use the exact admin email at signup. The email is saved on the account and cannot be changed later.
 
 > **Note:** Uploading static files replaces the full asset set of the Worker. This zip contains every file the live site has right now, unchanged except for small additive hooks, plus the accounts, admin and groups files. Do not upload it over later edits that exist only in the dashboard.
 
@@ -40,21 +40,12 @@ The API Worker is already live and updated for Neon accounts and fixed admins, s
 
 ## Admin accounts (fixed)
 
-- Admin emails live in the `admins` table in Neon (lower-case). The table holds exactly these two emails:
-  - `adiamitpatel@gmail.com`
-  - `princepateljayambe13@gmail.com`
+- Admin emails live in the `admins` table in Neon (lower-case). The table holds exactly the two fixed admin emails, kept by the site owner. They are not listed here because this repository is public.
 - Chess Arena logins use a **username and password**. The account **email** is chosen once at signup. Admin access is checked against the email stored on the Neon account, not against anything saved in the browser.
 - The **Admin** tab shows on the site and **`/admin/`** opens only when the logged-in Neon account has one of those two emails.
 - The **Admins** tab is removed from the panel. The **Save email** box and the **Set up the first admin** form are removed from the `/admin/` gate too. The gate has no email field.
 - The API has no route to add, remove, list or change admins. `GET /api/admins`, `POST /api/admins/add` and `POST /api/admins/remove` all return `403`: "Admin accounts are fixed. Admin emails cannot be viewed, added, removed or changed."
-- Changing admin emails requires direct access to the Neon database (SQL editor). Run:
-  ```sql
-  delete from admins where email not in ('adiamitpatel@gmail.com', 'princepateljayambe13@gmail.com');
-  insert into admins (email, added_by) values
-    ('adiamitpatel@gmail.com', 'site-owner'),
-    ('princepateljayambe13@gmail.com', 'site-owner')
-  on conflict (email) do nothing;
-  ```
+- Changing the admin emails requires direct access to the Neon database (SQL editor). The site and the API have no controls for it.
 - If an admin account is created without an email, or with a different email, it is not an admin. Create another account with the admin email, or change the email stored for that account in Neon by hand.
 
 ### How the gate works
@@ -125,11 +116,8 @@ create table if not exists admins (
   added_by text not null default 'site-owner',
   created_at timestamptz not null default now()
 );
--- The two fixed admin emails:
-insert into admins (email, added_by) values
-  ('adiamitpatel@gmail.com', 'site-owner'),
-  ('princepateljayambe13@gmail.com', 'site-owner')
-on conflict (email) do nothing;
+-- The two fixed admin emails are inserted once by the site owner.
+-- They are not repeated in this public README.
 
 create table if not exists accounts (
   key text primary key,                 -- lower-case username
@@ -173,7 +161,7 @@ create table if not exists group_members (
 create index if not exists group_members_player_idx on group_members (player_id);
 ```
 
-Admin emails are lower-case and fixed. Groups are stored by the site's 16-character hex player ID.
+Admin emails are lower-case and fixed (they are not listed in this public repository). Groups are stored by the site's 16-character hex player ID.
 
 ### API routes
 
@@ -204,7 +192,7 @@ The default URL is stored as `DEFAULT_API` in `site/accounts.js`, `site/admin-ad
 <script>window.CA_API_BASE = "https://your-api-worker.workers.dev";</script>
 ```
 
-On `/admin/`, add `?api=https://your-api-worker.workers.dev` to the page address (or define `window.CA_API_BASE` in `site/admin/index.html` before `admin.js`).
+The `/admin/` panel always uses its built-in default URL (`DEFAULT_API` in `site/admin/admin.js`). It ignores URL parameters and `window.CA_API_BASE`, so the admin session token can never be sent to another server.
 
 ### Redeploying the API Worker (optional)
 
@@ -298,7 +286,7 @@ node scripts/build.mjs
 
 ## Notes and limitations
 
-- **No email verification.** The account email is whatever was typed at signup, and only one account can use an email. Admin access depends on that email. Create the two admin accounts right after uploading the zip; anyone who signs up with an admin email first gets that admin account. There is no password reset or email change flow.
+- **No email verification.** The account email is whatever was typed at signup, and only one account can use an email. Admin access depends on that email. Create the two admin accounts right after uploading the zip, before you share the site link; anyone who signs up with an admin email first gets that admin account. There is no password reset or email change flow.
 - **Admin accounts are fixed.** The API refuses add/remove/list requests and the panel has no admin management controls. Changing the list requires direct access to the Neon database. The old in-page admin view in `script.js` stays hidden and its old email-hash list (`ADMINS`) is no longer used for access.
 - **Sessions live in the browser.** The 30-day session token is kept in `localStorage`. Anyone who can use that browser profile (or reads its storage) is signed in as that account. Logging out deletes the session in Neon.
 - **Account profile data is sent by the browser.** Stats are cleaned on the server, but a player with developer tools can sync made-up ratings or records for their own account. Group results are also reported by the browser: a player can send any result to `/api/groups/result`. Only online games and Offline 1v1 games are reported by the site; bot games and pass-and-play games are not.

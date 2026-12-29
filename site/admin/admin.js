@@ -34,7 +34,7 @@
 
   /* Admin accounts live in the site database (Neon), reached through the API Worker. */
   const DEFAULT_API = "https://chess-arena-api.arnavjug-04f.workers.dev";
-  const API_BASE = window.CA_API_BASE || DEFAULT_API;
+  const API_BASE = DEFAULT_API;
   let access = { state: "checking", profile: null, token: "" };
   let accessBusy = false;
 

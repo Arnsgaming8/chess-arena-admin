@@ -81,12 +81,14 @@ for (const needle of ['href="../style.css"', 'href="admin.css"', 'src="../modera
 for (const needle of ['id="adminList"', 'id="adminEmail"', 'id="adminAdd"', 'data-tab="admins"', 'id="accountEmail"', 'id="accountEmailSave"', 'id="setupBtn"', 'id="gateSetup"', 'id="gateEmail"', "Save email", "Add admin email", "first admin"]) {
   forbid(adminHtml, needle, "site/admin/index.html");
 }
+forbid(adminHtml, "location.search", "site/admin/index.html");
+forbid(adminHtml, "CA_API_BASE", "site/admin/index.html");
 
 const adminJs = await text("site/admin/admin.js");
 for (const needle of ['/api/admin/check', 'Authorization: "Bearer " + token', "ca_account_session"]) {
   need(adminJs, needle, "site/admin/admin.js");
 }
-for (const needle of ["/api/admins/", "/api/admin/check?email=", "saveAccountEmail", "loadAdminList", "adminList", "accountEmailSave", "setupBtn", "gateSetup", "gateEmail"]) {
+for (const needle of ["/api/admins/", "/api/admin/check?email=", "saveAccountEmail", "loadAdminList", "adminList", "accountEmailSave", "setupBtn", "gateSetup", "gateEmail", "CA_API_BASE"]) {
   forbid(adminJs, needle, "site/admin/admin.js");
 }
 
