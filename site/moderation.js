@@ -1,7 +1,7 @@
-/*! Chess Arena — moderation data (active bans, role badges, site notice).
- *  This is the empty starter file. Open /admin/ on the site, make changes there,
- *  download the generated moderation.js, put it in the site zip in place of this
- *  file, and upload the zip to the Cloudflare Worker to publish. */
+/*! Chess Arena — legacy moderation data file (kept so old cached pages do not break).
+ *  The current site loads bans, role badges and the site notice from GET /api/moderation,
+ *  and the /admin/ panel saves them straight to the database. This empty starter file is
+ *  not loaded by the current site. */
 window.ARENA_MODERATION = { version: 1, exportedAt: null, exportedBy: null };
 window.ARENA_BADGES = {};
 window.ARENA_BANS = [];

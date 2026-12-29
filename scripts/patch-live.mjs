@@ -15,7 +15,8 @@ async function patch(rel, edits) {
   let text = await readFile(target, "utf8");
   const nl = nlOf(text);
   for (const e of edits) {
-    if (text.includes(e.done)) continue;
+    const done = Array.isArray(e.done) ? e.done : [e.done];
+    if (done.some((d) => text.includes(d))) continue;
     const find = e.find.replace(/\n/g, nl);
     const replace = e.replace.replace(/\n/g, nl);
     const first = text.indexOf(find);
@@ -84,13 +85,38 @@ await patch("site/script.js", [
     label: "keep badges.js grants separate from moderation.js grants",
     find: `load("badges.js?" + Date.now()).then(() => grants = window.ARENA_BADGES || {})`,
     replace: `load("badges.js?" + Date.now()).then(() => { badgeGrants = window.ARENA_BADGES || {}; syncBadgeGrants(); })`,
-    done: `badgeGrants = window.ARENA_BADGES || {}`
+    done: [`badgeGrants = window.ARENA_BADGES || {}`, `badges.js is no longer loaded`]
   },
   {
     label: "do not load badges.js (badges come from the API through admin-addon.js)",
     find: `load("badges.js?" + Date.now()).then(() => { badgeGrants = window.ARENA_BADGES || {}; syncBadgeGrants(); }).catch(() => {}).then(identity).then(renderExtras);\n`,
     replace: `/* Chess Arena accounts hook: badges.js is no longer loaded; badges come from the API through admin-addon.js */\nPromise.resolve().then(identity).then(renderExtras);\n`,
     done: `badges.js is no longer loaded`
+  },
+  {
+    label: "legacy admin view comment: role badges come from the API",
+    find: "/* Chess Arena admin add-on: role badges from badges.js and moderation.js (moderation.js owns removals) */\n",
+    replace: "/* Chess Arena admin add-on: role badges come from the API through admin-addon.js */\n",
+    done: "role badges come from the API through admin-addon.js"
+  },
+  {
+    label: "remove hidden old badges.js download button and upload note",
+    find: "<button class=\"ghost\" id=\"grantFile\">Download badges.js</button></div><p class=\"muted\">Upload badges.js next to index.html to publish.</p>",
+    replace: "</div><p class=\"muted\">Role badges are managed in the /admin/ panel and saved to the database.</p>",
+    done: "Role badges are managed in the /admin/ panel"
+  },
+  {
+    label: "remove legacy badges.js download handler",
+    find: [
+      '$("#grantFile").onclick = () => {',
+      '  const a = document.createElement("a");',
+      '  a.href = URL.createObjectURL(new Blob([`window.ARENA_BADGES = ${JSON.stringify(grants, null, 2)};\\n`], { type: "text/javascript" }));',
+      '  a.download = "badges.js"; a.click();',
+      '};',
+      ''
+    ].join("\n"),
+    replace: "/* Legacy badge download handler removed: role badges are saved in the /admin/ panel. */\n",
+    done: "Legacy badge download handler removed"
   },
   {
     label: "auth handler: accounts in Neon (accounts.js) + ban hook",

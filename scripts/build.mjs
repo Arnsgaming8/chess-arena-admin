@@ -61,6 +61,9 @@ forbid(scriptJs, "That username is already taken on this browser.", "site/script
 forbid(scriptJs, "profiles[key]?.passwordHash !== hash", "site/script.js");
 forbid(scriptJs, 'load("badges.js?', "site/script.js");
 need(scriptJs, "badges.js is no longer loaded", "site/script.js");
+for (const needle of ["Download badges.js", "Upload badges.js", "a.download = \"badges.js\"", 'id="grantFile"', '$("#grantFile")']) {
+  forbid(scriptJs, needle, "site/script.js");
+}
 
 const offlineJs = await text("site/offline1v1.js");
 need(offlineJs, 'mode: "offline1v1"', "site/offline1v1.js");

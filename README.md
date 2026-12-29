@@ -27,14 +27,13 @@ A copy is also committed at [`chess-arena-admin-worker.zip`](chess-arena-admin-w
 1. Open the Cloudflare dashboard → **Workers & Pages** → your Chess Arena Worker → **Deployments** → **Upload static files**.
 2. Drop in `chess-arena-admin-worker.zip` and click **Deploy**.
 3. Wait about a minute, then open <https://chessarena.adipatel03.workers.dev/>. The new **Groups** tab is visible to everyone. The **Admin** tab appears only for the two admin accounts.
-4. Create the two admin accounts right away (see [Admin accounts](#admin-accounts-fixed)):
-   - Sign up on the site with a username, a password, and the **first** fixed admin email (the one in the `admins` table).
-   - Sign up again with another username and password, and the **second** fixed admin email.
+4. Check the two admin accounts (see [Admin accounts](#admin-accounts-fixed)). One fixed admin email is already used by the existing `aditya03` account, so log in with that account for admin access. Only if the other fixed admin email has no account yet, sign up once with it:
+   - Sign up on the site with a username, a password, and the unused fixed admin email from the `admins` table.
    - Use the exact admin email at signup. The email is saved on the account and cannot be changed later.
 
 > **Note:** Uploading static files replaces the full asset set of the Worker. This zip contains every file the live site has right now, unchanged except for small additive hooks, plus the accounts, admin and groups files. Do not upload it over later edits that exist only in the dashboard.
 
-> **Important:** Make the two admin accounts soon after you upload the zip. Chess Arena does not send verification emails, so whoever first signs up with one of those emails gets that admin account. The emails are unique in the database: a second account cannot use the same email.
+> **Important:** If a fixed admin email has no account yet, create its account soon after you upload the zip. Chess Arena does not send verification emails, so whoever first signs up with that email gets that admin account. The emails are unique in the database: a second account cannot use the same email. (The admin email already used by `aditya03` stays on that account; do not create a second account for it.)
 
 The API Worker is already live and updated for Neon accounts, fixed admins, groups and moderation data, so the zip works right after upload. You only need to redeploy the API Worker if you change `worker/chess-arena-api.js` or point it at another Neon database (see [API Worker and database](#api-worker-and-database)).
 
@@ -251,7 +250,7 @@ The Worker is already deployed (with Neon accounts and fixed admins) and its sec
 1. `save()` also calls `window.ChessArenaOnProfileSave()` so `accounts.js` syncs the profile to Neon.
 2. In the auth submit handler, the old browser-only signup/login block is replaced by a call to `window.ChessArenaAccounts.authenticate(...)`. The account is created or checked in Neon and the returned profile is saved locally. The ban hook (`window.ChessArenaBeforeLogin`) runs after a successful server login; a banned account is logged out at once.
 3. The logout button also calls `window.ChessArenaAccounts.logout()` to clear the Neon session.
-4. `mergeBadgeGrants(a, b)` and `syncBadgeGrants()` merge role badges into `grants`; `admin-addon.js` supplies them from the database. The old `badges.js` request is removed from the loader chain. The old in-page admin view in `script.js` stays hidden and unused.
+4. `mergeBadgeGrants(a, b)` and `syncBadgeGrants()` merge role badges into `grants`; `admin-addon.js` supplies them from the database. The old `badges.js` request is removed from the loader chain. The old in-page admin view in `script.js` stays hidden and unused; its old **Download badges.js** button, "Upload badges.js" note and download handler are removed, so the shipped page has no badge download code.
 5. In `finish()`, after an online game is saved for a logged-in player, `window.ChessArenaOnGameEnd({ result, playerId, name, mode })` is called (groups scoring). Bot games and pass-and-play games do not call the hook.
 6. The old in-page admin flag is forced to `false`, so the old admin view stays hidden; the Admin tab is controlled by `admin-addon.js` using the Neon account check.
 7. A `window.ChessArena` bridge at the end of the file: `state()`, `setGrants(next)`, `refresh()`, `signOut()` and `ensureId`.
@@ -298,7 +297,7 @@ node scripts/build.mjs
 
 ## Notes and limitations
 
-- **No email verification.** The account email is whatever was typed at signup, and only one account can use an email. Admin access depends on that email. Create the two admin accounts right after uploading the zip, before you share the site link; anyone who signs up with an admin email first gets that admin account. There is no password reset or email change flow.
+- **No email verification.** The account email is whatever was typed at signup, and only one account can use an email. Admin access depends on that email. One fixed admin email is already used by the existing `aditya03` account. If the other fixed admin email has no account yet, sign up with it right after uploading the zip, before you share the site link; anyone who signs up with that email first gets that admin account. There is no password reset or email change flow.
 - **Admin accounts are fixed.** The API refuses add/remove/list requests and the panel has no admin management controls. Changing the list requires direct access to the Neon database. The old in-page admin view in `script.js` stays hidden and its old email-hash list (`ADMINS`) is no longer used for access.
 - **Sessions live in the browser.** The 30-day session token is kept in `localStorage`. Anyone who can use that browser profile (or reads its storage) is signed in as that account. Logging out deletes the session in Neon.
 - **Account profile data is sent by the browser.** Stats are cleaned on the server, but a player with developer tools can sync made-up ratings or records for their own account. Group results are also reported by the browser: a player can send any result to `/api/groups/result`. Only online games and Offline 1v1 games are reported by the site; bot games and pass-and-play games are not.

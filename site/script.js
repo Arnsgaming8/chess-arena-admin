@@ -435,7 +435,7 @@ const ROLES = ["Verified", "Owner", "CEO", "COO", "CIO", "CTO", "Co-CEO", "Co-CO
 const ADMINS = ['87b5f3b3dce21204df4bd2b2c0e1ae258f4cfaf514ae8d8d79f06495b2267cd6', '63b532cde0ebe1a3f45e7a544171bcc1518701fd14b5c150143e71ab29e471b0', 'a80ee12f58e527f2453fde4a0e42880549bec3d4610012adabaef7f741347da5'];
 const ICONS = { Verified: "✔️", Owner: "👑" };
 let grants = {};
-/* Chess Arena admin add-on: role badges from badges.js and moderation.js (moderation.js owns removals) */
+/* Chess Arena admin add-on: role badges come from the API through admin-addon.js */
 function mergeBadgeGrants(a, b) { const out = {}; for (const src of [a, b]) for (const [id, list] of Object.entries(src || {})) out[id] = ROLES.filter(r => (out[id] || []).includes(r) || (Array.isArray(list) && list.includes(r))); return out; }
 let badgeGrants = {};
 let moderationGrants = {};
@@ -445,7 +445,7 @@ function badgesOf(id) { return (grants[id] || []).filter(r => ROLES.includes(r))
 $("#timeControl").innerHTML = [[1, "Bullet 1 min"], [3, "Blitz 3 min"], [5, "Blitz 5 min"], [10, "Rapid 10 min"], [15, "Rapid 15 min"], [0, "Daily (no clock)"]].map(([v, t]) => `<option value="${v}" ${v === 5 ? "selected" : ""}>${t}</option>`).join("");
 document.head.insertAdjacentHTML("beforeend", `<style>.card,.tile,.challenge-card,.hero,.dialog{border-radius:20px;box-shadow:0 8px 30px #0004}.cta,.ghost,.opponent,.action-grid button{border-radius:12px;transition:transform .15s,filter .15s}.cta:hover,.ghost:hover,.opponent:hover{transform:translateY(-2px)}.top{background:#1f1e1bcc;backdrop-filter:blur(12px)}body{background:radial-gradient(1000px 500px at 50% -100px,#3a3733,var(--bg))}.row2{display:flex;gap:8px;align-items:center;padding:8px 0;flex-wrap:wrap}.card input{background:var(--bg2);border:1px solid var(--line);border-radius:9px;padding:10px}</style>`);
 $("main").insertAdjacentHTML("beforeend", `<section class="view off" id="v-friends"><h1>Friends</h1><div class="card"><p>Your player ID: <b id="myId"></b></p><div class="row2"><input id="friendName" placeholder="Name"><input id="friendId" placeholder="Player ID"><button class="cta" id="friendAdd">Add friend</button></div><div id="friendList"></div></div></section>
-<section class="view off" id="v-admin"><h1>Admin panel</h1><div class="card"><div class="row2"><input id="grantId" placeholder="Player ID"><button class="ghost" id="grantMe">Use my ID</button></div><div class="row2">${ROLES.map(r => `<label><input type="checkbox" value="${r}"> ${r}</label>`).join("")}</div><div class="row2"><button class="cta" id="grantSave">Save badges</button><button class="ghost" id="grantFile">Download badges.js</button></div><p class="muted">Upload badges.js next to index.html to publish.</p><div id="grantList"></div></div></section>`);
+<section class="view off" id="v-admin"><h1>Admin panel</h1><div class="card"><div class="row2"><input id="grantId" placeholder="Player ID"><button class="ghost" id="grantMe">Use my ID</button></div><div class="row2">${ROLES.map(r => `<label><input type="checkbox" value="${r}"> ${r}</label>`).join("")}</div><div class="row2"><button class="cta" id="grantSave">Save badges</button></div><p class="muted">Role badges are managed in the /admin/ panel and saved to the database.</p><div id="grantList"></div></div></section>`);
 $("#nav").insertAdjacentHTML("beforeend", `<button data-view="friends">Friends</button><button data-view="admin" id="adminTab" class="off">Admin</button>`);
 $("#resultHome").insertAdjacentHTML("beforebegin", `<button class="ghost" id="resultFriend">Add opponent as friend</button>`);
 
@@ -476,11 +476,7 @@ $("#grantSave").onclick = () => {
   if (roles.length) grants[id] = roles; else delete grants[id];
   renderExtras();
 };
-$("#grantFile").onclick = () => {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([`window.ARENA_BADGES = ${JSON.stringify(grants, null, 2)};\n`], { type: "text/javascript" }));
-  a.download = "badges.js"; a.click();
-};
+/* Legacy badge download handler removed: role badges are saved in the /admin/ panel. */
 document.addEventListener("click", e => { if (e.target.closest("[data-view],#accountBtn,#logo")) identity().then(renderExtras); });
 $("#authForm").addEventListener("submit", () => setTimeout(() => identity().then(renderExtras), 500));
 /* Chess Arena accounts hook: badges.js is no longer loaded; badges come from the API through admin-addon.js */
