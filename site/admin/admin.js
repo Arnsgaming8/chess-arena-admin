@@ -16,20 +16,17 @@
   const normEmail = v => String(v || "").trim().toLowerCase();
   const normName = v => String(v || "").trim().toLowerCase();
 
-  /* Same admin email hashes and roles as script.js. The live values are read
-     from ../script.js at runtime so the panel always follows the site. */
-  const FALLBACK_ADMINS = ["87b5f3b3dce21204df4bd2b2c0e1ae258f4cfaf514ae8d8d79f06495b2267cd6", "63b532cde0ebe1a3f45e7a544171bcc1518701fd14b5c150143e71ab29e471b0", "a80ee12f58e527f2453fde4a0e42880549bec3d4610012adabaef7f741347da5"];
+  /* Same roles as script.js. The live values are read from ../script.js at
+     runtime so the panel always follows the site. */
   const FALLBACK_ROLES = ["Verified", "Owner", "CEO", "COO", "CIO", "CTO", "Co-CEO", "Co-COO", "Lead Dev", "Admin"];
   const ROLE_ICONS = { Verified: "✔️", Owner: "👑" };
   const roleIcon = r => ROLE_ICONS[r] || "🏷️";
-  let ADMINS = FALLBACK_ADMINS.slice();
   let ROLES = FALLBACK_ROLES.slice();
 
   const PROFILE_KEY = "chessArenaProfilesV2";
   const DRAFT_KEY = "caAdminDraftV1";
   const DOWNLOAD_KEY = "caAdminPublishedV1";
   const LOG_KEY = "caAdminLogV1";
-  const UNLOCK_KEY = "caAdminUnlocked";
 
   const TYPE_LABEL = { username: "Username", email: "Email", playerId: "Player ID" };
   const BAN_COPY = {
@@ -38,7 +35,7 @@
     email: { placeholder: "player@example.com", hint: "The email is stored only as a one-way hash. It never appears in moderation.js." }
   };
 
-  let me = null;          // signed-in admin profile (name, email, id, ...)
+  let me = null;          // signed-in Chess Arena profile, if any (optional)
   let draft = null;       // local draft: { grants, bans, notice }
   let published = null;   // data in the live moderation.js
   let publishedMeta = null;
@@ -77,9 +74,20 @@
     const p = key && profiles[key];
     return p ? { key, ...p } : null;
   }
+  function updateAccountButton() {
+    const btn = $("#accountBtn");
+    if (!btn) return;
+    if (me) {
+      btn.classList.remove("off");
+      btn.textContent = `👤 ${me.name} · Log out`;
+    } else {
+      btn.classList.add("off");
+      btn.textContent = "";
+    }
+  }
   function freshMe() {
-    const p = currentProfile();
-    if (p && (!me || p.key === me.key)) me = { ...me, ...p };
+    me = currentProfile();
+    updateAccountButton();
     return me;
   }
   function activeAt(b, now = Date.now()) {
@@ -184,8 +192,7 @@
         if (!m) return null;
         try { return JSON.parse(m[1].replace(/'/g, '"')); } catch (e) { return null; }
       };
-      const admins = pick("ADMINS"), roles = pick("ROLES");
-      if (Array.isArray(admins) && admins.length) ADMINS = admins.map(String);
+      const roles = pick("ROLES");
       if (Array.isArray(roles) && roles.length) ROLES = roles.map(String);
     } catch (e) { /* keep fallbacks */ }
   }
@@ -237,60 +244,18 @@
   $("#confirmModal").addEventListener("click", e => { if (e.target === $("#confirmModal")) closeConfirm(); });
   document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#confirmModal").classList.contains("off")) closeConfirm(); });
 
-  /* ---------- access gate ---------- */
-  function showGate(html) {
-    const gate = $("#gate");
-    gate.innerHTML = `<div class="gate-wrap"><div class="dialog gate-card">${html}</div></div>`;
-    gate.classList.remove("off");
-    $("#app").classList.add("off");
-    $("#nav").classList.add("off");
-    $("#accountBtn").classList.add("off");
-  }
-  async function checkAccess() {
-    const profile = currentProfile();
-    if (!profile) {
-      showGate(`<div class="gate-icon" aria-hidden="true">🔐</div><h2>Admin panel</h2><p class="muted">Log in to Chess Arena with an admin account first. Then come back here to open the panel.</p><a class="cta gate-link" href="../">Go to Chess Arena</a>`);
-      return false;
-    }
-    const emailHash = profile.email ? await sha256(normEmail(profile.email)) : "";
-    if (!emailHash || !ADMINS.includes(emailHash)) {
-      showGate(`<div class="gate-icon" aria-hidden="true">🛡️</div><h2>Admins only</h2><p><b>${esc(profile.name)}</b> does not have admin access.</p><p class="muted">Only accounts whose email is on the Chess Arena admin list can open this panel.</p><a class="cta gate-link" href="../">Back to Chess Arena</a>`);
-      return false;
-    }
-    me = profile;
-    if (sessionStorage.getItem(UNLOCK_KEY) === profile.key) return openApp();
-    showGate(`<div class="gate-icon" aria-hidden="true">🛡️</div><h2>Confirm it's you</h2><p class="muted">Signed in as <b>${esc(profile.name)}</b>. Enter your Chess Arena password to open the admin panel.</p>
-      <form id="unlockForm" novalidate>
-        <label>Password<input id="unlockPassword" type="password" required autocomplete="current-password"></label>
-        <div class="error" id="unlockError"></div>
-        <button class="cta" type="submit">Unlock admin panel</button>
-      </form>
-      <a class="text-button gate-link" href="../">Back to Chess Arena</a>`);
-    $("#unlockForm").onsubmit = async e => {
-      e.preventDefault();
-      $("#unlockError").textContent = "";
-      const hash = await sha256($("#unlockPassword").value);
-      if (hash !== profile.passwordHash) { $("#unlockError").textContent = "Incorrect password."; return; }
-      sessionStorage.setItem(UNLOCK_KEY, profile.key);
-      openApp();
-    };
-    return false;
-  }
+  /* ---------- open the panel (open to anyone for now: no gate) ---------- */
   function openApp() {
     freshMe();
-    $("#gate").classList.add("off");
     $("#app").classList.remove("off");
     $("#nav").classList.remove("off");
-    const btn = $("#accountBtn");
-    btn.classList.remove("off");
-    btn.textContent = `👑 ${me.name} · Log out`;
     renderAll();
-    return true;
   }
 
   /* ---------- activity log ---------- */
   function addLog(action, detail, icon = "•") {
-    log.unshift({ at: Date.now(), by: me?.name || "Admin", action, detail, icon });
+    freshMe();
+    log.unshift({ at: Date.now(), by: me?.name || "Guest", action, detail, icon });
     if (log.length > 200) log.length = 200;
     writeJSON(LOG_KEY, log);
     renderRecent();
@@ -412,7 +377,8 @@
       rec = { type, value: hash, label: maskEmail(email) };
     }
     const now = Date.now();
-    return { ban: { id: makeId(), ...rec, reason: String(reason || "").trim().slice(0, 160) || "No reason was given.", createdAt: now, createdBy: me?.name || "", expiresAt: duration ? now + duration : null, liftedAt: null, liftedBy: null } };
+    const by = freshMe()?.name || "Guest";
+    return { ban: { id: makeId(), ...rec, reason: String(reason || "").trim().slice(0, 160) || "No reason was given.", createdAt: now, createdBy: by, expiresAt: duration ? now + duration : null, liftedAt: null, liftedBy: null } };
   }
   async function targetsMe(ban) {
     const m = freshMe();
@@ -454,14 +420,14 @@
     const act = btn.dataset.action;
     if (act === "lift") {
       b.liftedAt = Date.now();
-      b.liftedBy = me?.name || "";
+      b.liftedBy = freshMe()?.name || "Guest";
       persistDraft();
       addLog("ban.lift", `Lifted ban on ${b.label}`, "✅");
       renderBans(); renderTiles(); renderDirty();
       toast("Ban lifted locally — download moderation.js to publish.");
     } else if (act === "reban") {
       const now = Date.now();
-      draft.bans.unshift({ ...b, id: makeId(), createdAt: now, createdBy: me?.name || "", liftedAt: null, liftedBy: null, expiresAt: now + 7 * 86400000 });
+      draft.bans.unshift({ ...b, id: makeId(), createdAt: now, createdBy: freshMe()?.name || "Guest", liftedAt: null, liftedBy: null, expiresAt: now + 7 * 86400000 });
       persistDraft();
       addLog("ban.add", `Banned ${b.label} again for 7 days`, "🚫");
       renderBans(); renderTiles(); renderDirty();
@@ -505,7 +471,8 @@
   });
   $("#grantMe").onclick = () => {
     const m = freshMe();
-    if (!m?.id) { $("#grantError").textContent = "Your player ID is not ready yet. Open the Friends tab on Chess Arena once, then try again."; return; }
+    if (!m) { $("#grantError").textContent = "Log in on Chess Arena first to use your player ID."; return; }
+    if (!m.id) { $("#grantError").textContent = "Your player ID is not ready yet. Open the Friends tab on Chess Arena once, then try again."; return; }
     $("#grantError").textContent = "";
     fillGrant(m.id);
   };
@@ -568,7 +535,7 @@
     $("#noticeError").textContent = "";
     const text = $("#noticeText").value.trim().slice(0, 240);
     if ($("#noticeEnabled").checked && !text) { $("#noticeError").textContent = "Write a notice first, or turn the notice off."; return; }
-    draft.notice = $("#noticeEnabled").checked ? { enabled: true, text, updatedAt: Date.now(), updatedBy: me?.name || "" } : null;
+    draft.notice = $("#noticeEnabled").checked ? { enabled: true, text, updatedAt: Date.now(), updatedBy: freshMe()?.name || "Guest" } : null;
     persistDraft();
     addLog("notice.set", draft.notice ? `Notice set: "${draft.notice.text.slice(0, 80)}"` : "Notice removed", "📣");
     renderNotice(); renderTiles(); renderDirty();
@@ -597,8 +564,9 @@
   function downloadModeration() {
     const active = draft.bans.filter(b => banStatus(b) === "active").length;
     const players = Object.keys(draft.grants).length;
-    downloadFile("moderation.js", toModerationJs(draft, me?.name || ""));
-    writeJSON(DOWNLOAD_KEY, { at: Date.now(), by: me?.name || "", canonical: canonical(draft) });
+    const by = freshMe()?.name || "Guest";
+    downloadFile("moderation.js", toModerationJs(draft, by));
+    writeJSON(DOWNLOAD_KEY, { at: Date.now(), by, canonical: canonical(draft) });
     addLog("publish.download", `Downloaded moderation.js (${active} active ${active === 1 ? "ban" : "bans"}, ${players} ${players === 1 ? "player" : "players"} with badges)`, "⬇️");
     renderDirty();
     toast("Downloaded moderation.js — add it to the site zip and upload it to publish.");
@@ -655,9 +623,8 @@
   });
   $("#theme").onchange = e => { document.body.dataset.theme = e.target.value; };
   $("#accountBtn").onclick = () => {
-    askConfirm("Log out of Chess Arena?", "You will be logged out on this browser. Log in again with an admin account to reopen this panel.", "Log out", () => {
+    askConfirm("Log out of Chess Arena?", "You will be logged out on this browser.", "Log out", () => {
       localStorage.removeItem("ca_current_user");
-      sessionStorage.removeItem(UNLOCK_KEY);
       location.reload();
     }, false);
   };
@@ -671,6 +638,7 @@
   };
 
   function renderAll() {
+    freshMe();
     renderTiles();
     renderRecent();
     renderBans();
@@ -680,6 +648,10 @@
     renderDirty();
     renderProfilePicker();
   }
+
+  /* Keep the header account button and recorded names in step with other tabs. */
+  window.addEventListener("storage", e => { if (e.key === "ca_current_user" || e.key === PROFILE_KEY || e.key === null) freshMe(); });
+  window.addEventListener("pageshow", () => { freshMe(); });
 
   /* ---------- start ---------- */
   (async function init() {
@@ -691,6 +663,6 @@
     draft = saved ? normalizeData(saved) : clone(published);
     renderRoleChecks();
     syncBanCopy();
-    await checkAccess();
+    openApp();
   })();
 })();

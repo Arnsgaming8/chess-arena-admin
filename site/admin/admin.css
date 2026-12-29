@@ -24,14 +24,6 @@ button.auto{width:auto}
 .small-note{font-size:.85rem;margin:8px 0 0}
 .muted{color:var(--muted)}
 
-/* Gate */
-.gate-wrap{display:flex;justify-content:center;align-items:flex-start;padding-top:6vh}
-.gate-card{width:min(100%,470px)}
-.gate-card h2{margin:0}
-.gate-card form{display:flex;flex-direction:column;gap:12px}
-.gate-link{align-self:flex-start}
-.gate-icon{font-size:3rem;line-height:1}
-
 /* Tabs */
 #nav{gap:2px}
 #nav button{padding:9px 9px}
@@ -97,7 +89,6 @@ button.auto{width:auto}
 .toast.bad{border-left-color:#b33}
 
 @media(max-width:600px){
-  .gate-wrap{padding-top:2vh}
   .mod-row{flex-wrap:wrap}
   .mod-actions{width:100%;justify-content:flex-start}
   .hero h1{font-size:1.7rem}

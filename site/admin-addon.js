@@ -6,7 +6,8 @@
  *   - Role badges published by the admin panel (moderation.js)
  *   - A dismissible site notice banner
  *   - Account bans by username, email or player ID
- *   - Sends the existing "Admin" tab to the new admin panel at /admin/
+ *   - Shows the "Admin" tab to every visitor (open to anyone for now) and
+ *     sends it to the new admin panel at /admin/
  *
  * It loads moderation.js next to index.html and reloads it every 60 seconds.
  */
@@ -239,7 +240,20 @@
     await enforceBans();
   }
 
-  /* The existing Admin tab (shown to admin emails by script.js) opens the new panel. */
+  /* Open to anyone for now: show the Admin tab to every visitor, even though
+     script.js only shows it to admin emails. The old in-page admin view stays hidden. */
+  function revealAdminTab() {
+    const tab = $("#adminTab");
+    if (tab && tab.classList.contains("off")) tab.classList.remove("off");
+    const oldView = $("#v-admin");
+    if (oldView) oldView.classList.add("off");
+  }
+  for (const el of [$("#adminTab"), $("#v-admin")]) {
+    if (el) new MutationObserver(revealAdminTab).observe(el, { attributes: true, attributeFilter: ["class"] });
+  }
+  revealAdminTab();
+
+  /* The Admin tab opens the new panel. */
   document.addEventListener("click", e => {
     const tab = e.target.closest && e.target.closest("#adminTab");
     if (!tab) return;
