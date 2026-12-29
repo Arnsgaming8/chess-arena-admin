@@ -93,13 +93,7 @@ button.auto{width:auto}
 .gate-icon{font-size:2.6rem;line-height:1}
 .gate-card h1{margin:2px 0 6px}
 .gate-card .row2{padding-top:10px}
-#gateSetup{border-top:1px solid var(--line);margin-top:12px;padding-top:8px;display:flex;flex-direction:column;gap:4px}
-#gateSetup input{width:100%}
-#gateSetup input[readonly]{opacity:.85;cursor:default}
-#gateEmail{border-top:1px solid var(--line);margin-top:12px;padding-top:8px;display:flex;flex-direction:column;gap:4px}
-#gateEmail input{width:100%}
 .gate-card a.cta{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
-#adminEmail{min-width:220px;flex:1}
 
 @media(max-width:600px){
   .mod-row{flex-wrap:wrap}

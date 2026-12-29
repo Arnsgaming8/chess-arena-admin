@@ -14,7 +14,7 @@ const outFile = path.join(root, "chess-arena-admin-worker.zip");
 
 const REQUIRED = [
   "index.html", "style.css", "bot.js", "offline1v1.js", "script.js",
-  "admin-addon.js", "groups.js", "moderation.js", "admin/index.html", "admin/admin.css", "admin/admin.js"
+  "accounts.js", "admin-addon.js", "groups.js", "moderation.js", "admin/index.html", "admin/admin.css", "admin/admin.js"
 ];
 
 async function walk(dir, base = "") {
@@ -35,16 +35,70 @@ for (const name of files) {
   if (name.startsWith(".") || name.includes("..") || name.includes("\\")) throw new Error(`Bad file name: ${name}`);
 }
 
-const indexHtml = await readFile(path.join(siteDir, "index.html"), "utf8");
-if (!indexHtml.includes('<script src="admin-addon.js"></script>')) throw new Error("site/index.html does not load admin-addon.js");
-if (!indexHtml.includes('<script src="groups.js"></script>')) throw new Error("site/index.html does not load groups.js");
-const scriptJs = await readFile(path.join(siteDir, "script.js"), "utf8");
-if (!scriptJs.includes("finished online games only")) throw new Error("site/script.js does not limit the groups hook to online games");
-const offlineJs = await readFile(path.join(siteDir, "offline1v1.js"), "utf8");
-if (!offlineJs.includes('mode: "offline1v1"')) throw new Error("site/offline1v1.js does not report Offline 1v1 results");
-const adminHtml = await readFile(path.join(siteDir, "admin/index.html"), "utf8");
-for (const needle of ['href="../style.css"', 'href="admin.css"', 'src="../moderation.js"', 'src="admin.js"', 'id="gate"', 'id="adminList"', 'data-tab="admins"']) {
-  if (!adminHtml.includes(needle)) throw new Error(`site/admin/index.html is missing ${needle}`);
+async function text(rel) { return readFile(path.join(root, rel), "utf8"); }
+function need(haystack, needle, label) {
+  if (!haystack.includes(needle)) throw new Error(`${label} is missing ${needle}`);
+}
+function forbid(haystack, needle, label) {
+  if (haystack.includes(needle)) throw new Error(`${label} must not contain ${needle}`);
+}
+
+const indexHtml = await text("site/index.html");
+need(indexHtml, '<script src="accounts.js"></script>', "site/index.html");
+need(indexHtml, '<script src="admin-addon.js"></script>', "site/index.html");
+need(indexHtml, '<script src="groups.js"></script>', "site/index.html");
+if (!(indexHtml.indexOf('src="script.js"') < indexHtml.indexOf('src="accounts.js"') && indexHtml.indexOf('src="accounts.js"') < indexHtml.indexOf('src="admin-addon.js"'))) {
+  throw new Error("site/index.html script order must be script.js, accounts.js, admin-addon.js");
+}
+
+const scriptJs = await text("site/script.js");
+need(scriptJs, "window.ChessArenaAccounts.authenticate", "site/script.js");
+need(scriptJs, "ChessArenaOnProfileSave", "site/script.js");
+need(scriptJs, "const p = me(), isAdmin = false;", "site/script.js");
+need(scriptJs, "signOut: () => { user = \"\"; rated = false;", "site/script.js");
+need(scriptJs, "finished online games only", "site/script.js");
+forbid(scriptJs, "That username is already taken on this browser.", "site/script.js");
+forbid(scriptJs, "profiles[key]?.passwordHash !== hash", "site/script.js");
+
+const offlineJs = await text("site/offline1v1.js");
+need(offlineJs, 'mode: "offline1v1"', "site/offline1v1.js");
+
+const accountsJs = await text("site/accounts.js");
+for (const needle of ["/api/accounts/signup", "/api/accounts/login", "/api/accounts/logout", "/api/accounts/me", "/api/accounts/sync", "window.ChessArenaAccounts", "window.ChessArena.signOut"]) {
+  need(accountsJs, needle, "site/accounts.js");
+}
+
+const addonJs = await text("site/admin-addon.js");
+need(addonJs, "ca_account_session", "site/admin-addon.js");
+need(addonJs, "/api/admin/check", "site/admin-addon.js");
+forbid(addonJs, "/api/admin/check?email=", "site/admin-addon.js");
+forbid(addonJs, "/api/admins/", "site/admin-addon.js");
+
+const adminHtml = await text("site/admin/index.html");
+for (const needle of ['href="../style.css"', 'href="admin.css"', 'src="../moderation.js"', 'src="admin.js"', 'id="gate"', 'id="gateText"', 'id="gateRetry"']) {
+  need(adminHtml, needle, "site/admin/index.html");
+}
+for (const needle of ['id="adminList"', 'id="adminEmail"', 'id="adminAdd"', 'data-tab="admins"', 'id="accountEmail"', 'id="accountEmailSave"', 'id="setupBtn"', 'id="gateSetup"', 'id="gateEmail"', "Save email", "Add admin email", "first admin"]) {
+  forbid(adminHtml, needle, "site/admin/index.html");
+}
+
+const adminJs = await text("site/admin/admin.js");
+for (const needle of ['/api/admin/check', 'Authorization: "Bearer " + token', "ca_account_session"]) {
+  need(adminJs, needle, "site/admin/admin.js");
+}
+for (const needle of ["/api/admins/", "/api/admin/check?email=", "saveAccountEmail", "loadAdminList", "adminList", "accountEmailSave", "setupBtn", "gateSetup", "gateEmail"]) {
+  forbid(adminJs, needle, "site/admin/admin.js");
+}
+
+const workerJs = await text("worker/chess-arena-api.js");
+for (const needle of ["/api/accounts/signup", "/api/accounts/login", "/api/accounts/sync", "/api/admin/check", "Admin accounts are fixed", "PBKDF2"]) {
+  need(workerJs, needle, "worker/chess-arena-api.js");
+}
+for (const needle of ["/api/admins/add", "/api/admins/remove"]) {
+  forbid(workerJs, `path === "${needle}"`, "worker/chess-arena-api.js");
+}
+for (const needle of ["'/api/admins/add'", "'/api/admins/remove'"]) {
+  forbid(workerJs, needle, "worker/chess-arena-api.js");
 }
 
 const CRC_TABLE = new Uint32Array(256);

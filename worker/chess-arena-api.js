@@ -1,13 +1,30 @@
 /*!
  * Chess Arena — API Worker (Cloudflare Worker + Neon Postgres)
- * Stores admin emails and player groups. Secret: NEON_DATABASE_URL (Neon pooled connection string).
+ * Stores site accounts, account sessions, fixed admin emails and player groups.
+ * Secret: NEON_DATABASE_URL (Neon pooled connection string).
  * Uses Neon SQL over HTTP via fetch; no npm dependencies.
- * GET  /health | GET /api/admin/check?email= | GET /api/admins?email= | POST /api/admins/add | POST /api/admins/remove
- * GET  /api/groups?player= | POST /api/groups/create | /join | /leave | /delete | /result
+ *
+ * Accounts (all accounts made on the site are stored in Neon):
+ *   POST /api/accounts/signup  { name, email?, password, profile? } -> { token, profile, account }
+ *   POST /api/accounts/login   { name, password }                   -> { token, profile, account }
+ *   POST /api/accounts/logout  (Bearer token)
+ *   GET  /api/accounts/me      (Bearer token)                       -> { account, profile }
+ *   POST /api/accounts/sync    (Bearer token) { profile }           -> { profile }
+ * Admin (fixed list in the admins table; no API can add or remove admins):
+ *   GET  /api/admin/check      (Bearer token)                       -> { admin, signedIn, email, name }
+ * Groups:
+ *   GET  /api/groups?player= | POST /api/groups/create | /join | /leave | /delete | /result
  */
-const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,OPTIONS", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "86400" };
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/, PLAYER_RE = /^[0-9a-f]{16}$/;
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Access-Control-Max-Age": "86400"
+};
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/, PLAYER_RE = /^[0-9a-f]{16}$/, USERNAME_RE = /^[\w-]{3,18}$/;
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", MAX_OWNED = 5, MAX_MEMBERS = 100, MAX_LIST = 100;
+const PBKDF2_ITERATIONS = 25000, PASSWORD_MIN = 6, PASSWORD_MAX = 200, SESSION_DAYS = 30, MAX_PROFILE_CHARS = 60000;
+const textEncoder = new TextEncoder();
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" } });
 const fail = (error, status = 400) => json({ error }, status);
@@ -35,12 +52,99 @@ function playerFrom(body) {
   return PLAYER_RE.test(playerId) ? { playerId, name: cleanName(body.playerName || body.name, 24) || "Player" } : null;
 }
 
-/* Admins */
-const adminExists = async (env, email) => !!email && (await query(env, "select 1 from admins where email = $1", [email])).length > 0;
-const setupNeeded = async env => Number((await query(env, "select count(*)::int as n from admins"))[0]?.n || 0) === 0;
-const listAdmins = async env => (await query(env, "select email, added_by, created_at from admins order by created_at, email")).map(r => ({ email: r.email, addedBy: r.added_by, createdAt: r.created_at }));
+/* ---------- accounts: passwords, tokens, profile data ---------- */
+function toBase64(bytes) { let s = ""; const u = new Uint8Array(bytes); for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); }
+function fromBase64(text) { const bin = atob(String(text || "")); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; }
+function hex(bytes) { return [...new Uint8Array(bytes)].map(x => x.toString(16).padStart(2, "0")).join(""); }
+async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", textEncoder.encode(String(password)), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: PBKDF2_ITERATIONS, hash: "SHA-256" }, key, 256);
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${toBase64(salt)}$${toBase64(bits)}`;
+}
+async function verifyPassword(password, stored) {
+  const parts = String(stored || "").split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
+  const iterations = Number(parts[1]);
+  if (!Number.isInteger(iterations) || iterations < 1000 || iterations > 200000) return false;
+  let salt, want;
+  try { salt = fromBase64(parts[2]); want = fromBase64(parts[3]); } catch (e) { return false; }
+  const key = await crypto.subtle.importKey("raw", textEncoder.encode(String(password)), "PBKDF2", false, ["deriveBits"]);
+  const got = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations, hash: "SHA-256" }, key, 256));
+  if (got.length !== want.length) return false;
+  let diff = 0; for (let i = 0; i < got.length; i++) diff |= got[i] ^ want[i];
+  return diff === 0;
+}
+function newToken() { return hex(crypto.getRandomValues(new Uint8Array(32))); }
+async function tokenHash(token) { return hex(await crypto.subtle.digest("SHA-256", textEncoder.encode(String(token)))); }
+function parseProfile(value) {
+  if (!value) return {};
+  if (typeof value === "string") { try { const p = JSON.parse(value); return p && typeof p === "object" && !Array.isArray(p) ? p : {}; } catch (e) { return {}; } }
+  return typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function clampInt(v, min, max, fallback) { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback; }
+/* The account row owns the username and email. Everything else is the player's
+   saved game data and is cleaned to known fields before it is stored. */
+function cleanProfile(raw, account) {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const out = {
+    name: account.name,
+    email: normEmail(account.email),
+    ratings: {},
+    wins: clampInt(src.wins, 0, 10000000, 0),
+    losses: clampInt(src.losses, 0, 10000000, 0),
+    draws: clampInt(src.draws, 0, 10000000, 0),
+    completed: {},
+    games: [],
+    online: clampInt(src.online, 0, 10000000, 0)
+  };
+  const ratings = src.ratings && typeof src.ratings === "object" ? src.ratings : {};
+  for (const k of ["bullet", "blitz", "rapid", "daily"]) out.ratings[k] = clampInt(ratings[k], 0, 5000, 800);
+  if (src.completed && typeof src.completed === "object") {
+    for (const [k, v] of Object.entries(src.completed).slice(0, 60)) if (/^[\w-]{1,24}$/.test(k) && v) out.completed[k] = true;
+  }
+  if (Array.isArray(src.games)) {
+    out.games = src.games.slice(0, 20).map(g => ({
+      result: cleanName(g && g.result, 40), opponent: cleanName(g && g.opponent, 40),
+      date: cleanName(g && g.date, 24), moves: clampInt(g && g.moves, 0, 100000, 0)
+    }));
+  }
+  if (Array.isArray(src.friends)) {
+    out.friends = src.friends.slice(0, 100)
+      .map(f => ({ name: cleanName(f && f.name, 24), id: String((f && f.id) || "").trim().toLowerCase() }))
+      .filter(f => f.name && PLAYER_RE.test(f.id));
+  }
+  const id = String(src.id || "").trim().toLowerCase();
+  if (PLAYER_RE.test(id)) out.id = id;
+  for (const k of ["pub", "priv"]) {
+    const v = src[k];
+    if (v && typeof v === "object" && !Array.isArray(v)) { const s = JSON.stringify(v); if (s.length <= 2000) out[k] = JSON.parse(s); }
+  }
+  return out;
+}
+async function createSession(env, key) {
+  const token = newToken();
+  await query(env, `insert into account_sessions (token_hash, account_key, expires_at) values ($1, $2, now() + interval '${SESSION_DAYS} days')`, [await tokenHash(token), key]);
+  await query(env, "delete from account_sessions where expires_at < now()");
+  return token;
+}
+async function bearerToken(request) {
+  const m = String(request.headers.get("Authorization") || "").match(/^Bearer\s+([0-9a-f]{64})$/i);
+  return m ? m[1].toLowerCase() : "";
+}
+async function sessionAccount(env, request) {
+  const token = await bearerToken(request);
+  if (!token) return null;
+  const hash = await tokenHash(token);
+  const r = (await query(env, "select a.key, a.name, a.email, a.profile from account_sessions s join accounts a on a.key = s.account_key where s.token_hash = $1 and s.expires_at > now()", [hash]))[0];
+  if (!r) return null;
+  return { key: r.key, name: r.name, email: normEmail(r.email), profile: parseProfile(r.profile) };
+}
 
-/* Groups */
+/* ---------- admins (fixed list; read only) ---------- */
+const adminExists = async (env, email) => !!email && (await query(env, "select 1 from admins where email = $1", [email])).length > 0;
+
+/* ---------- groups ---------- */
 async function listGroups(env, playerId) {
   const groups = await query(env, "select g.id, g.name, g.code, g.owner_id, coalesce(sum(m.wins),0)::int as wins, coalesce(sum(m.losses),0)::int as losses, coalesce(sum(m.draws),0)::int as draws, count(m.player_id)::int as member_count from groups g left join group_members m on m.group_id = g.id group by g.id order by (coalesce(sum(m.wins),0) - coalesce(sum(m.losses),0)) desc, coalesce(sum(m.wins),0) desc, g.created_at asc limit " + MAX_LIST);
   const members = await query(env, "select group_id, player_id, name, wins, losses, draws from group_members order by (wins - losses) desc, wins desc, joined_at asc");
@@ -70,34 +174,78 @@ export default {
         const rows = await query(env, "select now()::text as now");
         return json({ ok: true, service: "chess-arena-api", database: "ok", now: rows[0]?.now });
       }
+
+      /* ---------- accounts ---------- */
+      if (path === "/api/accounts/signup" && request.method === "POST") {
+        const body = await readBody(request);
+        const name = cleanName(body.name, 18);
+        if (!USERNAME_RE.test(name)) return fail("Use 3–18 letters, numbers, _ or - for your username.");
+        const key = name.toLowerCase();
+        const password = typeof body.password === "string" ? body.password : "";
+        if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) return fail(`Use at least ${PASSWORD_MIN} characters for your password.`);
+        const email = normEmail(body.email);
+        if (email && (!EMAIL_RE.test(email) || email.length > 254)) return fail("Enter a valid email address, or leave it empty.");
+        if ((await query(env, "select 1 from accounts where key = $1", [key])).length) return fail("That username is already taken. Pick another username or log in.", 409);
+        if (email && (await query(env, "select 1 from accounts where lower(email) = $1", [email])).length) return fail("That email address is already used by another account.", 409);
+        const passwordHash = await hashPassword(password);
+        const profile = cleanProfile(body.profile, { name, email });
+        let row;
+        try {
+          row = (await query(env, "insert into accounts (key, name, email, password_hash, profile) values ($1, $2, $3, $4, $5::jsonb) returning key, name, email, profile, created_at", [key, name, email, passwordHash, JSON.stringify(profile)]))[0];
+        } catch (e) {
+          if (/duplicate key|unique/i.test(String(e.message))) return fail("That username or email is already in use.", 409);
+          throw e;
+        }
+        if (!row) return fail("Could not create the account. Try again.", 500);
+        const token = await createSession(env, key);
+        const account = { name: row.name, email: normEmail(row.email) };
+        return json({ ok: true, token, profile: cleanProfile(parseProfile(row.profile), account), account: { name: account.name, email: account.email, createdAt: row.created_at || null } }, 201);
+      }
+      if (path === "/api/accounts/login" && request.method === "POST") {
+        const body = await readBody(request);
+        const key = cleanName(body.name, 18).toLowerCase();
+        const password = typeof body.password === "string" ? body.password : "";
+        if (!key || !password) return fail("Enter your username and password.");
+        const acc = (await query(env, "select key, name, email, password_hash, profile from accounts where key = $1", [key]))[0];
+        if (!acc || !(await verifyPassword(password, acc.password_hash))) return fail("Username or password is incorrect.", 401);
+        const token = await createSession(env, acc.key);
+        const account = { name: acc.name, email: normEmail(acc.email) };
+        return json({ ok: true, token, profile: cleanProfile(parseProfile(acc.profile), account), account: { name: account.name, email: account.email } });
+      }
+      if (path === "/api/accounts/logout" && request.method === "POST") {
+        const token = await bearerToken(request);
+        if (token) await query(env, "delete from account_sessions where token_hash = $1", [await tokenHash(token)]);
+        return json({ ok: true });
+      }
+      if (path === "/api/accounts/me" && request.method === "GET") {
+        const sess = await sessionAccount(env, request);
+        if (!sess) return fail("Log in again to continue.", 401);
+        return json({ ok: true, account: { name: sess.name, email: sess.email }, profile: cleanProfile(sess.profile, sess) });
+      }
+      if (path === "/api/accounts/sync" && request.method === "POST") {
+        const sess = await sessionAccount(env, request);
+        if (!sess) return fail("Log in again to continue.", 401);
+        const body = await readBody(request);
+        const rawProfile = body.profile && typeof body.profile === "object" ? body.profile : {};
+        if (JSON.stringify(rawProfile).length > MAX_PROFILE_CHARS) return fail("This account's saved data is too large.", 413);
+        const profile = cleanProfile(rawProfile, sess);
+        await query(env, "update accounts set profile = $2::jsonb, updated_at = now() where key = $1", [sess.key, JSON.stringify(profile)]);
+        return json({ ok: true, profile });
+      }
+
+      /* ---------- admin check (uses the account's session; admins are fixed) ---------- */
       if (path === "/api/admin/check" && request.method === "GET") {
-        const email = normEmail(url.searchParams.get("email"));
-        const setup = await setupNeeded(env);
-        return json({ admin: EMAIL_RE.test(email) ? await adminExists(env, email) : false, setup });
+        const sess = await sessionAccount(env, request);
+        if (!sess) return json({ admin: false, signedIn: false });
+        const admin = !!sess.email && (await adminExists(env, sess.email));
+        return json({ admin, signedIn: true, email: sess.email, name: sess.name });
       }
-      if (path === "/api/admins" && request.method === "GET") {
-        const actor = normEmail(url.searchParams.get("email")), setup = await setupNeeded(env);
-        if (!setup && !(await adminExists(env, actor))) return fail("Only an admin can view the admin list.", 403);
-        return json({ admins: setup ? [] : await listAdmins(env), setup });
+      /* Admin emails are fixed. Old add/remove/list routes are closed. */
+      if (path === "/api/admins" || path.startsWith("/api/admins/")) {
+        return fail("Admin accounts are fixed. Admin emails cannot be viewed, added, removed or changed.", 403);
       }
-      if (path === "/api/admins/add" && request.method === "POST") {
-        const body = await readBody(request), email = normEmail(body.email), actor = normEmail(body.actorEmail);
-        if (!EMAIL_RE.test(email) || email.length > 254) return fail("Enter a valid email address.");
-        const setup = await setupNeeded(env);
-        if (!setup && !(await adminExists(env, actor))) return fail("Only an admin can add admin emails.", 403);
-        if (await adminExists(env, email)) return fail("That email is already an admin.", 409);
-        await query(env, "insert into admins (email, added_by) values ($1, $2) on conflict (email) do nothing", [email, setup ? "first-admin" : actor]);
-        return json({ ok: true, admins: await listAdmins(env), setup: false });
-      }
-      if (path === "/api/admins/remove" && request.method === "POST") {
-        const body = await readBody(request), email = normEmail(body.email), actor = normEmail(body.actorEmail);
-        if (!(await adminExists(env, actor))) return fail("Only an admin can remove admin emails.", 403);
-        const admins = await listAdmins(env);
-        if (!admins.some(a => a.email === email)) return fail("That email is not an admin.", 404);
-        if (admins.length <= 1) return fail("You cannot remove the last admin.", 400);
-        await query(env, "delete from admins where email = $1", [email]);
-        return json({ ok: true, admins: await listAdmins(env) });
-      }
+
+      /* ---------- groups ---------- */
       if (path === "/api/groups" && request.method === "GET") {
         const raw = String(url.searchParams.get("player") || "").trim().toLowerCase();
         const playerId = PLAYER_RE.test(raw) ? raw : "";

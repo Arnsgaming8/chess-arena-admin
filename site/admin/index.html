@@ -17,7 +17,6 @@
       <button type="button" data-tab="users">Bans</button>
       <button type="button" data-tab="roles">Roles</button>
       <button type="button" data-tab="notice">Notice</button>
-      <button type="button" data-tab="admins">Admins</button>
       <button type="button" data-tab="activity">Activity</button>
     </nav>
     <div class="tools">
@@ -34,31 +33,17 @@
   </header>
 
   <main>
-    <!-- Admin gate: opens only for Chess Arena accounts with an admin email -->
+    <!-- Admin gate: opens only for the site owner's admin accounts -->
     <section class="view" id="gate">
       <div class="card gate-card">
         <div class="gate-icon" aria-hidden="true">🔐</div>
         <h1 id="gateTitle">Admin access</h1>
         <p id="gateText" class="muted"></p>
-        <div id="gateSetup" class="off">
-          <label class="field-label" for="setupEmail">Admin email (your account's email)</label>
-          <input id="setupEmail" type="email" maxlength="254" placeholder="you@example.com" autocomplete="off" spellcheck="false">
-          <div class="error" id="setupError"></div>
-          <div class="row2"><button class="cta" id="setupBtn" type="button">Make this account the first admin</button></div>
-          <p class="muted small-note">No admin accounts exist yet. This makes your current Chess Arena account the first admin. After that, admins can add or remove other admin emails in the Admins tab.</p>
-        </div>
-        <div id="gateEmail" class="off">
-          <label class="field-label" for="accountEmail">Account email</label>
-          <input id="accountEmail" type="email" maxlength="254" placeholder="you@example.com" autocomplete="off" spellcheck="false">
-          <div class="error" id="accountEmailError"></div>
-          <div class="row2"><button class="cta" id="accountEmailSave" type="button">Save email</button></div>
-          <p class="muted small-note">Admin access is matched to the email saved on this Chess Arena account. Save the email that was added to the admin list, then access is checked again.</p>
-        </div>
         <div class="row2">
           <a class="cta" id="gateSite" href="../">Open Chess Arena</a>
           <button class="ghost" id="gateRetry" type="button">Check again</button>
         </div>
-        <p class="muted small-note">Admin abilities belong to Chess Arena accounts whose email address is on the admin list in the site database. Log in or create an account on Chess Arena, save that email on your account here, then come back to this page.</p>
+        <p class="muted small-note">Admin abilities belong only to the site owner's Chess Arena accounts. Log in on Chess Arena with an admin account, then come back to this page. Admin accounts cannot be added or removed here.</p>
       </div>
     </section>
 
@@ -76,7 +61,7 @@
           <div>
             <div class="eyebrow">CHESS ARENA ADMIN</div>
             <h1>Moderation center</h1>
-            <p>Ban or unban players, grant role badges, publish a site notice, and manage admin emails. Ban, badge and notice changes go live after you download moderation.js and upload it with the site. Admin emails take effect right away.</p>
+            <p>Ban or unban players, grant role badges, and publish a site notice. Changes go live after you download moderation.js and upload it with the site.</p>
             <div class="row">
               <button class="cta" id="heroDownload" type="button">Download moderation.js</button>
               <button class="ghost" data-goto="users" data-focus="#banValue" type="button">Ban a player</button>
@@ -216,28 +201,6 @@
               </div>
             </div>
           </div>
-        </div>
-      </section>
-
-      <!-- Admin emails -->
-      <section class="tab-panel off" data-panel="admins">
-        <h1>Admin emails</h1>
-        <div class="card">
-          <h2>Admin accounts <span class="count-badge" id="adminCount"></span></h2>
-          <p class="muted small-note" style="margin-top:0">When a Chess Arena account has one of these emails saved as its account email, that account gets admin abilities: the Admin tab on the site and access to this panel. Emails are saved in the site database (Neon) right away.</p>
-          <div class="row2">
-            <input id="adminEmail" type="email" maxlength="254" placeholder="new-admin@example.com" autocomplete="off" spellcheck="false" aria-label="New admin email">
-            <button class="cta" id="adminAdd" type="button">Add admin email</button>
-          </div>
-          <div class="error" id="adminError"></div>
-          <div id="adminList"></div>
-        </div>
-        <div class="card">
-          <h2>How admin accounts work</h2>
-          <p class="how-step">1️⃣ <b>Add the email here</b> (or ask an admin to add it).</p>
-          <p class="how-step">2️⃣ <b>That person logs in or signs up on Chess Arena</b> and saves the same email as the account email. Chess Arena login uses a username and password; the email is optional at signup and can be saved or changed in the <b>Account email</b> box on the /admin/ gate.</p>
-          <p class="how-step">3️⃣ <b>The Admin tab appears</b> on the site for that account, and <b>/admin/</b> opens for them.</p>
-          <p class="muted small-note">You cannot remove the last admin email. Admin abilities need an account email, so accounts without an email never get admin access until they save one on the gate.</p>
         </div>
       </section>
 

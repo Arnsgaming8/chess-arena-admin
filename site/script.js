@@ -7,7 +7,7 @@ const KEY = "chessArenaProfilesV2";
 const read = () => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch { return {}; } };
 let profiles = read(), user = localStorage.getItem("ca_current_user") || "";
 if (!profiles[user]) user = "";
-const save = () => localStorage.setItem(KEY, JSON.stringify(profiles));
+const save = () => { localStorage.setItem(KEY, JSON.stringify(profiles)); if (typeof window.ChessArenaOnProfileSave === "function") { try { window.ChessArenaOnProfileSave(); } catch (e) {} } };
 const me = () => profiles[user];
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const pick = a => a[Math.floor(Math.random() * a.length)];
@@ -322,7 +322,7 @@ function openAuth(m) {
 }
 $("#accountBtn").onclick = () => {
   if (!user) return openAuth("signup");
-  if (confirm("Log out?") && abandon()) { user = ""; rated = false; localStorage.removeItem("ca_current_user"); renderMenus(); }
+  if (confirm("Log out?") && abandon()) { user = ""; rated = false; localStorage.removeItem("ca_current_user"); /* accounts logout hook */ if (window.ChessArenaAccounts && typeof window.ChessArenaAccounts.logout === "function") { try { window.ChessArenaAccounts.logout(); } catch (e) {} } renderMenus(); }
 };
 $("#closeAuth").onclick = () => $("#authModal").classList.add("off");
 $("#switchAuth").onclick = () => openAuth(authMode === "signup" ? "login" : "signup");
@@ -332,19 +332,23 @@ $("#authForm").onsubmit = async e => {
   if (!/^[\w-]{3,18}$/.test(name)) return error("Use 3–18 letters, numbers, _ or - for your username.");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode($("#password").value));
   const hash = [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, "0")).join("");
-  if (authMode === "signup") {
-    if (profiles[key]) return error("That username is already taken on this browser.");
-  } else if (profiles[key]?.passwordHash !== hash) return error("Username or password is incorrect.");
+  /* Chess Arena accounts hook: all accounts live in Neon through the API Worker (accounts.js) */
+  if (!window.ChessArenaAccounts || typeof window.ChessArenaAccounts.authenticate !== "function") return error("The account service did not load. Reload the page and try again.");
+  let accountAuth;
+  try {
+    accountAuth = await window.ChessArenaAccounts.authenticate({ mode: authMode, name, key, email: $("#emailAddress").value.trim(), password: $("#password").value });
+  } catch (err) {
+    return error("Could not reach the account service. Check your connection and try again.");
+  }
+  if (!accountAuth || accountAuth.error) return error((accountAuth && accountAuth.error) || "Could not log in. Try again.");
   /* Chess Arena admin add-on hook: stop banned accounts from logging in */
   if (typeof window.ChessArenaBeforeLogin === "function") {
-    const denied = await window.ChessArenaBeforeLogin({ mode: authMode, name, key, email: $("#emailAddress").value.trim() || profiles[key]?.email || "", profile: profiles[key] });
-    if (denied) return error(denied);
+    const denied = await window.ChessArenaBeforeLogin({ mode: authMode, name, key, email: accountAuth.profile.email || "", profile: accountAuth.profile });
+    if (denied) { window.ChessArenaAccounts.logout(); return error(denied); }
   }
   /* end admin add-on hook */
-  if (authMode === "signup") {
-    profiles[key] = { name, email: $("#emailAddress").value.trim(), passwordHash: hash, ratings: { bullet: 800, blitz: 800, rapid: 800, daily: 800 }, wins: 0, losses: 0, draws: 0, completed: {}, games: [] };
-    save();
-  }
+  profiles[key] = accountAuth.profile;
+  save();
   user = key; localStorage.setItem("ca_current_user", key);
   $("#authModal").classList.add("off"); renderMenus();
 };
@@ -446,7 +450,7 @@ $("#nav").insertAdjacentHTML("beforeend", `<button data-view="friends">Friends</
 $("#resultHome").insertAdjacentHTML("beforebegin", `<button class="ghost" id="resultFriend">Add opponent as friend</button>`);
 
 async function renderExtras() {
-  const p = me(), isAdmin = !!p?.email && ADMINS.includes(await sha(p.email.toLowerCase()));
+  const p = me(), isAdmin = false; /* accounts hook: the Admin tab is controlled by admin-addon.js (Neon admin accounts only) */
   $("#adminTab").classList.toggle("off", !isAdmin);
   if (!isAdmin) $("#v-admin").classList.add("off");
   $("#myId").textContent = p?.id || "log in to get one";
@@ -490,6 +494,7 @@ window.ChessArena = Object.assign(window.ChessArena || {}, {
   state: () => ({ user, profile: me(), grants, admins: ADMINS, roles: ROLES, icons: ICONS }),
   setGrants: next => { moderationGrants = next || {}; syncBadgeGrants(); renderMenus(); renderExtras(); },
   refresh: () => { renderMenus(); renderExtras(); },
+  signOut: () => { user = ""; rated = false; try { localStorage.removeItem("ca_current_user"); } catch (e) {} renderMenus(); },
   ensureId: identity
 });
 })();

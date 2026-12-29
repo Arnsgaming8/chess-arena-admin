@@ -1,6 +1,7 @@
-// Applies the small, additive admin add-on hooks to the live Chess Arena files
-// in site/index.html and site/script.js. Safe to re-run: already-patched files
-// are left unchanged. Usage: node scripts/patch-live.mjs
+// Applies the small, additive add-on hooks to the live Chess Arena files
+// in site/index.html, site/script.js and site/offline1v1.js. Safe to re-run on
+// an already-patched copy: patched edits are left unchanged. Start from fresh
+// live files before running. Usage: node scripts/patch-live.mjs
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +21,7 @@ async function patch(rel, edits) {
     const first = text.indexOf(find);
     if (first === -1) throw new Error(`Pattern not found in ${rel}: ${e.label}`);
     if (text.indexOf(find, first + 1) !== -1) throw new Error(`Pattern is ambiguous in ${rel}: ${e.label}`);
-    text = text.replace(find, replace);
+    text = text.slice(0, first) + replace + text.slice(first + find.length);
     console.log(`patched ${rel}: ${e.label}`);
   }
   await writeFile(target, text, "utf8");
@@ -34,14 +35,39 @@ await patch("site/index.html", [
     done: `admin-addon.js`
   },
   {
+    label: "load accounts.js before admin-addon.js",
+    find: `  <script src="admin-addon.js"></script>\n`,
+    replace: `  <script src="accounts.js"></script>\n  <script src="admin-addon.js"></script>\n`,
+    done: `src="accounts.js"`
+  },
+  {
     label: "load groups.js after admin-addon.js",
     find: `  <script src="admin-addon.js"></script>\n`,
     replace: `  <script src="admin-addon.js"></script>\n  <script src="groups.js"></script>\n`,
     done: `groups.js`
+  },
+  {
+    label: "signup copy: accounts live in the site database",
+    find: `      <p class="muted">Create a profile to save your ratings on this browser.</p>\n`,
+    replace: `      <p class="muted">Create an account to save your ratings and play with friends.</p>\n`,
+    done: `Create an account to save your ratings`
+  },
+  {
+    label: "ratings copy: saved to the account",
+    find: `      <p class="muted">Ratings are stored locally on this device.</p>\n`,
+    replace: `      <p class="muted">Ratings are saved to your Chess Arena account.</p>\n`,
+    done: `Ratings are saved to your Chess Arena account.`
   }
 ]);
 
 await patch("site/script.js", [
+  {
+    label: "save() hook for account sync",
+    find: `const save = () => localStorage.setItem(KEY, JSON.stringify(profiles));\n`,
+    replace:
+      `const save = () => { localStorage.setItem(KEY, JSON.stringify(profiles)); if (typeof window.ChessArenaOnProfileSave === "function") { try { window.ChessArenaOnProfileSave(); } catch (e) {} } };\n`,
+    done: `ChessArenaOnProfileSave`
+  },
   {
     label: "mergeBadgeGrants helper",
     find: `let grants = {};\n`,
@@ -61,30 +87,42 @@ await patch("site/script.js", [
     done: `badgeGrants = window.ARENA_BADGES || {}`
   },
   {
-    label: "before-login hook for bans",
+    label: "auth handler: accounts in Neon (accounts.js) + ban hook",
     find:
       `  if (authMode === "signup") {\n` +
       `    if (profiles[key]) return error("That username is already taken on this browser.");\n` +
       `    profiles[key] = { name, email: $("#emailAddress").value.trim(), passwordHash: hash, ratings: { bullet: 800, blitz: 800, rapid: 800, daily: 800 }, wins: 0, losses: 0, draws: 0, completed: {}, games: [] };\n` +
       `    save();\n` +
       `  } else if (profiles[key]?.passwordHash !== hash) return error("Username or password is incorrect.");\n` +
-      `  user = key; localStorage.setItem("ca_current_user", key);\n`,
+      `  user = key; localStorage.setItem("ca_current_user", key);\n` +
+      `  $("#authModal").classList.add("off"); renderMenus();\n`,
     replace:
-      `  if (authMode === "signup") {\n` +
-      `    if (profiles[key]) return error("That username is already taken on this browser.");\n` +
-      `  } else if (profiles[key]?.passwordHash !== hash) return error("Username or password is incorrect.");\n` +
+      `  /* Chess Arena accounts hook: all accounts live in Neon through the API Worker (accounts.js) */\n` +
+      `  if (!window.ChessArenaAccounts || typeof window.ChessArenaAccounts.authenticate !== "function") return error("The account service did not load. Reload the page and try again.");\n` +
+      `  let accountAuth;\n` +
+      `  try {\n` +
+      `    accountAuth = await window.ChessArenaAccounts.authenticate({ mode: authMode, name, key, email: $("#emailAddress").value.trim(), password: $("#password").value });\n` +
+      `  } catch (err) {\n` +
+      `    return error("Could not reach the account service. Check your connection and try again.");\n` +
+      `  }\n` +
+      `  if (!accountAuth || accountAuth.error) return error((accountAuth && accountAuth.error) || "Could not log in. Try again.");\n` +
       `  /* Chess Arena admin add-on hook: stop banned accounts from logging in */\n` +
       `  if (typeof window.ChessArenaBeforeLogin === "function") {\n` +
-      `    const denied = await window.ChessArenaBeforeLogin({ mode: authMode, name, key, email: $("#emailAddress").value.trim() || profiles[key]?.email || "", profile: profiles[key] });\n` +
-      `    if (denied) return error(denied);\n` +
+      `    const denied = await window.ChessArenaBeforeLogin({ mode: authMode, name, key, email: accountAuth.profile.email || "", profile: accountAuth.profile });\n` +
+      `    if (denied) { window.ChessArenaAccounts.logout(); return error(denied); }\n` +
       `  }\n` +
       `  /* end admin add-on hook */\n` +
-      `  if (authMode === "signup") {\n` +
-      `    profiles[key] = { name, email: $("#emailAddress").value.trim(), passwordHash: hash, ratings: { bullet: 800, blitz: 800, rapid: 800, daily: 800 }, wins: 0, losses: 0, draws: 0, completed: {}, games: [] };\n` +
-      `    save();\n` +
-      `  }\n` +
-      `  user = key; localStorage.setItem("ca_current_user", key);\n`,
-    done: `window.ChessArenaBeforeLogin`
+      `  profiles[key] = accountAuth.profile;\n` +
+      `  save();\n` +
+      `  user = key; localStorage.setItem("ca_current_user", key);\n` +
+      `  $("#authModal").classList.add("off"); renderMenus();\n`,
+    done: `window.ChessArenaAccounts.authenticate`
+  },
+  {
+    label: "logout hook for account session",
+    find: `  if (confirm("Log out?") && abandon()) { user = ""; rated = false; localStorage.removeItem("ca_current_user"); renderMenus(); }\n`,
+    replace: `  if (confirm("Log out?") && abandon()) { user = ""; rated = false; localStorage.removeItem("ca_current_user"); /* accounts logout hook */ if (window.ChessArenaAccounts && typeof window.ChessArenaAccounts.logout === "function") { try { window.ChessArenaAccounts.logout(); } catch (e) {} } renderMenus(); }\n`,
+    done: `/* accounts logout hook */`
   },
   {
     label: "game-end hook for groups",
@@ -101,6 +139,12 @@ await patch("site/script.js", [
     done: `finished online games only`
   },
   {
+    label: "old in-page admin view stays off (Admin tab uses Neon admin accounts)",
+    find: `  const p = me(), isAdmin = !!p?.email && ADMINS.includes(await sha(p.email.toLowerCase()));\n`,
+    replace: `  const p = me(), isAdmin = false; /* accounts hook: the Admin tab is controlled by admin-addon.js (Neon admin accounts only) */\n`,
+    done: `/* accounts hook: the Admin tab`
+  },
+  {
     label: "window.ChessArena bridge",
     find:
       `if (join) { history.replaceState(null, "", location.pathname); online(join); }\n` +
@@ -114,6 +158,7 @@ await patch("site/script.js", [
       `  state: () => ({ user, profile: me(), grants, admins: ADMINS, roles: ROLES, icons: ICONS }),\n` +
       `  setGrants: next => { moderationGrants = next || {}; syncBadgeGrants(); renderMenus(); renderExtras(); },\n` +
       `  refresh: () => { renderMenus(); renderExtras(); },\n` +
+      `  signOut: () => { user = ""; rated = false; try { localStorage.removeItem("ca_current_user"); } catch (e) {} renderMenus(); },\n` +
       `  ensureId: identity\n` +
       `});\n` +
       `})();`,

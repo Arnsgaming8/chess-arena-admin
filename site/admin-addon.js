@@ -6,9 +6,9 @@
  *   - Role badges published by the admin panel (moderation.js)
  *   - A dismissible site notice banner
  *   - Account bans by username, email or player ID
- *   - Shows the "Admin" tab only to accounts whose email is on the admin list
- *     (stored in Neon, checked through the Chess Arena API Worker) and sends
- *     it to the new admin panel at /admin/
+ *   - Shows the "Admin" tab only to accounts whose account email is one of the
+ *     fixed admin emails (stored in Neon, checked through the Chess Arena API
+ *     Worker with the account's session) and sends it to /admin/
  *
  * It loads moderation.js next to index.html and reloads it every 60 seconds.
  */
@@ -29,22 +29,30 @@
   const normEmail = v => String(v || "").trim().toLowerCase();
   const bridge = () => window.ChessArena;
 
-  /* Admin accounts live in the site database (Neon), reached through the API Worker. */
+  /* Admin accounts live in the site database (Neon), reached through the API Worker.
+     Only the account session token is sent; the Worker finds the email on the account.
+     The admin emails are fixed, so there is no way to add or remove admins. */
   const DEFAULT_API = "https://chess-arena-api.arnavjug-04f.workers.dev";
   const API_BASE = window.CA_API_BASE || DEFAULT_API;
-  let adminInfo = { email: "", admin: false, setup: false, at: 0 };
+  const SESSION_KEY = "ca_account_session";
+  let adminInfo = { key: "", token: "", admin: false, at: 0 };
+  function sessionToken() {
+    const current = localStorage.getItem("ca_current_user") || "";
+    const s = readJSON(SESSION_KEY, null);
+    return current && s && s.token && s.key === current ? s.token : "";
+  }
   async function checkAdmin(force = false) {
-    const p = currentProfile();
-    const email = normEmail(p && p.email);
-    if (!email) { adminInfo = { email: "", admin: false, setup: adminInfo.setup, at: Date.now() }; return adminInfo; }
-    if (!force && adminInfo.email === email && Date.now() - adminInfo.at < 60000) return adminInfo;
+    const key = localStorage.getItem("ca_current_user") || "";
+    const token = sessionToken();
+    if (!token) { adminInfo = { key, token: "", admin: false, at: Date.now() }; return adminInfo; }
+    if (!force && adminInfo.key === key && adminInfo.token === token && Date.now() - adminInfo.at < 60000) return adminInfo;
     try {
-      const res = await fetch(`${API_BASE}/api/admin/check?email=${encodeURIComponent(email)}`, { cache: "no-store" });
+      const res = await fetch(`${API_BASE}/api/admin/check`, { cache: "no-store", headers: { Authorization: "Bearer " + token } });
       if (!res.ok) throw new Error("bad status");
       const data = await res.json();
-      adminInfo = { email, admin: !!data.admin, setup: !!data.setup, at: Date.now() };
+      adminInfo = { key, token, admin: !!data.admin, email: data.email || "", at: Date.now() };
     } catch (e) {
-      adminInfo = { email, admin: false, setup: false, at: 0, error: true };
+      adminInfo = { key, token, admin: false, email: "", at: 0, error: true };
     }
     return adminInfo;
   }
@@ -297,7 +305,7 @@
     setInterval(() => { if (!document.hidden) refreshAll(); }, REFRESH_MS);
   });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshAll(); });
-  window.addEventListener("storage", e => { if (e.key === "ca_current_user" || e.key === "chessArenaProfilesV2" || e.key === null) refreshAll(); });
+  window.addEventListener("storage", e => { if (e.key === "ca_current_user" || e.key === "chessArenaProfilesV2" || e.key === "ca_account_session" || e.key === null) refreshAll(); });
   window.addEventListener("pageshow", () => refreshAll());
   const authForm = $("#authForm");
   if (authForm) authForm.addEventListener("submit", () => setTimeout(refreshAll, 900));
