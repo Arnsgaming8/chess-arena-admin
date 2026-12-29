@@ -1,8 +1,10 @@
 /*!
  * Chess Arena — Admin panel add-on
- * Static, browser-only admin panel for the Chess Arena Cloudflare Worker site.
- * Data (role badges, bans, site notice) is saved in this browser and
- * published by downloading moderation.js and uploading it with the site.
+ * Admin panel for the Chess Arena site. Access is limited to Chess Arena
+ * accounts whose email is on the admin list in Neon (checked through the
+ * Chess Arena API Worker). Bans, role badges and the site notice are saved in
+ * this browser and published by downloading moderation.js and uploading it
+ * with the site.
  */
 (() => {
   "use strict";
@@ -27,6 +29,12 @@
   const DRAFT_KEY = "caAdminDraftV1";
   const DOWNLOAD_KEY = "caAdminPublishedV1";
   const LOG_KEY = "caAdminLogV1";
+
+  /* Admin accounts live in the site database (Neon), reached through the API Worker. */
+  const DEFAULT_API = "https://chess-arena-api.arnavjug-04f.workers.dev";
+  const API_BASE = window.CA_API_BASE || DEFAULT_API;
+  let access = { state: "checking", profile: null, email: "" };
+  let accessBusy = false;
 
   const TYPE_LABEL = { username: "Username", email: "Email", playerId: "Player ID" };
   const BAN_COPY = {
@@ -244,13 +252,170 @@
   $("#confirmModal").addEventListener("click", e => { if (e.target === $("#confirmModal")) closeConfirm(); });
   document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#confirmModal").classList.contains("off")) closeConfirm(); });
 
-  /* ---------- open the panel (open to anyone for now: no gate) ---------- */
+  /* ---------- admin access (admin emails live in Neon, via the API Worker) ---------- */
+  function closeApp() {
+    $("#app").classList.add("off");
+    $("#nav").classList.add("off");
+  }
+  function showGate(state, title, text, opts = {}) {
+    access = { state, profile: access.profile, email: access.email };
+    closeApp();
+    $("#gate").classList.remove("off");
+    $("#gateTitle").textContent = title;
+    $("#gateText").textContent = text;
+    $("#gateSetup").classList.toggle("off", !opts.setup);
+    $("#gateSite").classList.toggle("off", !!opts.hideSite);
+    $("#gateRetry").classList.toggle("off", false);
+    $("#setupError").textContent = "";
+    if (opts.setup) {
+      const input = $("#setupEmail");
+      input.value = opts.email || "";
+      input.readOnly = true;
+    }
+  }
   function openApp() {
     freshMe();
+    $("#gate").classList.add("off");
     $("#app").classList.remove("off");
     $("#nav").classList.remove("off");
     renderAll();
+    loadAdminList();
   }
+  async function checkAccess(force = false) {
+    const profile = currentProfile();
+    const key = profile ? profile.key : "";
+    const email = normEmail(profile && profile.email);
+    if (!force && access.state === "ok" && profile && access.profile && access.profile.key === key && access.email === email) return true;
+    if (accessBusy) return access.state === "ok";
+    accessBusy = true;
+    access = { state: "checking", profile, email };
+    try {
+      if (!profile) {
+        let setup = false;
+        try {
+          const res = await fetch(`${API_BASE}/api/admin/check`, { cache: "no-store" });
+          if (res.ok) setup = !!(await res.json()).setup;
+        } catch (e) { /* service unavailable */ }
+        if (setup) showGate("setup-login", "Set up the first admin", "No admin accounts exist yet. Create a Chess Arena account with your admin email first, then come back here and make it the first admin.");
+        else showGate("nologin", "Admin access", "Log in to Chess Arena with an admin account, then open Admin again. The Admin tab shows on the site for admin accounts.");
+        return false;
+      }
+      if (!email) {
+        showGate("noemail", "Admin access", "Your Chess Arena account has no email address. Only accounts whose email is on the admin list can use this panel. Log in with an account that has an email address.");
+        return false;
+      }
+      let data = null;
+      try {
+        const res = await fetch(`${API_BASE}/api/admin/check?email=${encodeURIComponent(email)}`, { cache: "no-store" });
+        if (!res.ok) throw new Error("bad status");
+        data = await res.json();
+      } catch (e) {
+        access = { state: "offline", profile, email };
+        showGate("offline", "Admin service unavailable", "The admin service could not be reached. Check your internet connection, then press Check again.");
+        return false;
+      }
+      if (data.setup) {
+        access = { state: "setup", profile, email };
+        showGate("setup", "Set up the first admin", `No admin accounts exist yet. Make "${email}" the first admin email. A Chess Arena account with this email gets admin abilities.`, { setup: true, email });
+        return false;
+      }
+      if (data.admin) {
+        access = { state: "ok", profile, email };
+        openApp();
+        return true;
+      }
+      access = { state: "denied", profile, email };
+      showGate("denied", "Not an admin account", `The account "${profile.name}" (${email}) is not on the admin list. Ask an admin to add this email in the Admins tab, then press Check again.`);
+      return false;
+    } finally {
+      accessBusy = false;
+    }
+  }
+  $("#setupBtn").onclick = async () => {
+    const email = normEmail($("#setupEmail").value);
+    $("#setupError").textContent = "";
+    if (!email) { $("#setupError").textContent = "Enter a valid email address."; return; }
+    const btn = $("#setupBtn");
+    btn.disabled = true;
+    try {
+      const res = await fetch(`${API_BASE}/api/admins/add`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, actorEmail: email, bootstrap: true }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not add the first admin.");
+      await checkAccess(true);
+      if (access.state === "ok") {
+        addLog("admin.add", `Added the first admin email ${email}`, "🛡️");
+        toast("You are now an admin.");
+      }
+    } catch (e) {
+      $("#setupError").textContent = e.message || "Could not add the first admin.";
+    } finally { btn.disabled = false; }
+  };
+  $("#gateRetry").onclick = () => { checkAccess(true); };
+
+  /* ---------- admin emails tab ---------- */
+  let adminsList = [];
+  function parseTs(v) {
+    const s = String(v || "").trim().replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00");
+    const t = Date.parse(s);
+    return isNaN(t) ? 0 : t;
+  }
+  function renderAdminList() {
+    const box = $("#adminList");
+    if (!box) return;
+    $("#adminCount").textContent = adminsList.length || "";
+    box.innerHTML = adminsList.length ? adminsList.map(a => {
+      const when = parseTs(a.createdAt);
+      const by = !a.addedBy || a.addedBy === "first-admin" ? "as the first admin" : `by ${esc(a.addedBy)}`;
+      return `<div class="mod-row"><div class="mod-icon" aria-hidden="true">🛡️</div><div class="mod-main"><b>${esc(a.email)}</b><small>Added ${esc(when ? fmtDT(when) : "—")} ${by}</small></div><div class="mod-actions"><button class="text-button btn-danger" data-admin-remove="${esc(a.email)}" type="button">Remove</button></div></div>`;
+    }).join("") : `<p class="empty">No admin emails yet.</p>`;
+  }
+  async function loadAdminList() {
+    if (access.state !== "ok") return;
+    try {
+      const res = await fetch(`${API_BASE}/api/admins?email=${encodeURIComponent(access.email)}`, { cache: "no-store" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not load the admin list.");
+      adminsList = Array.isArray(data.admins) ? data.admins : [];
+      renderAdminList();
+    } catch (e) {
+      $("#adminList").innerHTML = `<p class="empty">${esc(e.message || "Could not load the admin list.")}</p>`;
+    }
+  }
+  $("#adminAdd").onclick = async () => {
+    if (access.state !== "ok") return;
+    const email = normEmail($("#adminEmail").value);
+    $("#adminError").textContent = "";
+    if (!email) { $("#adminError").textContent = "Enter the email address to add."; return; }
+    try {
+      const res = await fetch(`${API_BASE}/api/admins/add`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, actorEmail: access.email }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not add that admin email.");
+      adminsList = Array.isArray(data.admins) ? data.admins : adminsList;
+      $("#adminEmail").value = "";
+      renderAdminList();
+      addLog("admin.add", `Added admin email ${email}`, "🛡️");
+      toast(`${email} is now an admin. That account gets the Admin tab when it logs in.`);
+    } catch (e) { $("#adminError").textContent = e.message || "Could not add that admin email."; }
+  };
+  $("#adminList").addEventListener("click", e => {
+    const btn = e.target.closest("[data-admin-remove]");
+    if (!btn || access.state !== "ok") return;
+    const email = btn.dataset.adminRemove;
+    const self = email === access.email;
+    askConfirm("Remove admin email?", `Remove ${email} from the admin list? ${self ? "You will lose admin access right away." : "That account loses the Admin tab and panel access."}`, "Remove admin", async () => {
+      $("#adminError").textContent = "";
+      try {
+        const res = await fetch(`${API_BASE}/api/admins/remove`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, actorEmail: access.email }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Could not remove that admin email.");
+        adminsList = Array.isArray(data.admins) ? data.admins : adminsList;
+        renderAdminList();
+        addLog("admin.remove", `Removed admin email ${email}`, "🛡️");
+        toast(`${email} is no longer an admin.`);
+        if (self) await checkAccess(true);
+      } catch (err) { $("#adminError").textContent = err.message || "Could not remove that admin email."; }
+    });
+  });
 
   /* ---------- activity log ---------- */
   function addLog(action, detail, icon = "•") {
@@ -609,6 +774,7 @@
     $$("#nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
     $$(".tab-panel").forEach(p => p.classList.toggle("off", p.dataset.panel !== name));
     if (name === "users") renderProfilePicker();
+    if (name === "admins") loadAdminList();
     if (name === "activity") renderActivity();
   }
   $("#nav").addEventListener("click", e => {
@@ -649,9 +815,9 @@
     renderProfilePicker();
   }
 
-  /* Keep the header account button and recorded names in step with other tabs. */
-  window.addEventListener("storage", e => { if (e.key === "ca_current_user" || e.key === PROFILE_KEY || e.key === null) freshMe(); });
-  window.addEventListener("pageshow", () => { freshMe(); });
+  /* Keep the header account button, the gate and recorded names in step with other tabs. */
+  window.addEventListener("storage", e => { if (e.key === "ca_current_user" || e.key === PROFILE_KEY || e.key === null) { freshMe(); checkAccess(); } });
+  window.addEventListener("pageshow", () => { freshMe(); checkAccess(); });
 
   /* ---------- start ---------- */
   (async function init() {
@@ -663,6 +829,6 @@
     draft = saved ? normalizeData(saved) : clone(published);
     renderRoleChecks();
     syncBanCopy();
-    openApp();
+    await checkAccess(true);
   })();
 })();

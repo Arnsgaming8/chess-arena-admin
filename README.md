@@ -1,16 +1,17 @@
-# Chess Arena — Admin Panel Add-on
+# Chess Arena — Admin Panel + Groups Add-on
 
-A static admin panel add-on for the **Chess Arena** Cloudflare Worker site
-(<https://chessarena.adipatel03.workers.dev/>).
+Add-ons for the **Chess Arena** Cloudflare Worker site
+(<https://chessarena.adipatel03.workers.dev/>):
 
-It adds an admin area at **`/admin/`** (open to anyone for now — no login or password check) where you can:
+- **Admin access by email (Neon database).** Admin emails are stored in a Neon Postgres database. When a player logs in or signs up on the site with one of those emails, that account gets the **Admin** tab and can open the admin panel at **`/admin/`**. Other accounts cannot open the panel.
+- **Admin panel at `/admin/`** — ban/unban players, grant role badges, publish a site notice, manage the admin email list (Admins tab) and see a local activity log.
+- **Groups** — players create groups or join them with a 6-letter code. Each win by a member adds **+1** to the group score, each loss subtracts **1**, draws add 0.
 
-- **Ban and unban players** by username, player ID, or email (email is stored as a SHA-256 hash only), with a reason and a duration (1 hour, 1 day, 7 days, 30 days, or permanent).
-- **Grant role badges** (Verified, Owner, CEO, …) to any player ID.
-- **Publish a site notice** — a dismissible banner under the site header.
-- **See a local activity log** of everything done from the panel.
+The admin email list and groups are stored in a small API Worker (`chess-arena-api`) that talks to Neon. That API Worker is already deployed and running at:
 
-There is **no backend and no database**. The panel runs fully in the browser, keeps a draft in `localStorage`, and "publishes" by generating a `moderation.js` file that the site loads through the small `admin-addon.js` script.
+```
+https://chess-arena-api.arnavjug-04f.workers.dev
+```
 
 ## Download
 
@@ -18,80 +19,164 @@ There is **no backend and no database**. The panel runs fully in the browser, ke
 
 <https://github.com/Arnsgaming8/chess-arena-admin/releases/latest/download/chess-arena-admin-worker.zip>
 
-The workflow in this repo rebuilds the zip from the live site files + the add-on sources and attaches it to the release. A copy is also committed at [`chess-arena-admin-worker.zip`](chess-arena-admin-worker.zip) on `main`.
+A copy is also committed at [`chess-arena-admin-worker.zip`](chess-arena-admin-worker.zip) on `main`. The workflow in this repo rebuilds the zip from the live site files + the add-on sources and attaches it to the release.
 
-## Access (open to anyone for now)
-
-The panel is **open to anyone for now**. There is no admin-email check and no password step:
-
-- Every visitor sees the **Admin** tab in the site navigation. Clicking it opens `/admin/`.
-- `/admin/` opens straight to the panel, also when nobody is logged in.
-- If a player is logged in, the panel shows their name in the activity log and in downloads (`exportedBy`); otherwise it uses `Guest`.
-- The site's admin list (`ADMINS` in `script.js`) is still in the code, but it no longer blocks the panel.
-
-Add a real gate (Worker + login) when the backend is set up.
-
-## Install on Cloudflare
+## Install on Cloudflare (site zip)
 
 1. Open the Cloudflare dashboard → **Workers & Pages** → your Chess Arena Worker → **Deployments** → **Upload static files**.
 2. Drop in `chess-arena-admin-worker.zip` and click **Deploy**.
-3. Wait about a minute, then open <https://chessarena.adipatel03.workers.dev/admin/> — or click **Admin** in the site navigation.
+3. Wait about a minute, then open <https://chessarena.adipatel03.workers.dev/>. The new **Groups** tab is visible to everyone. The **Admin** tab appears only for admin accounts.
 
-> **Note:** Uploading static files replaces the full asset set of the Worker. This zip contains every file the live site has right now, unchanged except for small additive hooks, plus the new admin files. Do not upload it over later edits that exist only in the dashboard.
+> **Note:** Uploading static files replaces the full asset set of the Worker. This zip contains every file the live site has right now, unchanged except for small additive hooks, plus the new admin and groups files. Do not upload it over later edits that exist only in the dashboard.
 
-## How to use the admin panel
+The API Worker is already live, so the zip works right after upload. You only need to redeploy it if you change `worker/chess-arena-api.js` or point it at another Neon database (see [API Worker and database](#api-worker-and-database)).
 
-1. Open **`/admin/`**, or click the **Admin** tab in the site navigation (the tab is shown to everyone for now).
-2. The panel opens at once. There is no login, admin-email check or password step right now.
-3. Use the tabs:
-   - **Overview** — counts, publish state, how publishing works, recent changes.
-   - **Bans** — add a ban (pick type, value, duration, reason) and see active bans and ban history. Lifted bans move to history, where you can ban again or delete the record.
-   - **Roles** — enter a player ID (or pick a profile saved in this browser), tick roles, save. A player's ID is shown in the game player strip and in the Friends list.
-   - **Notice** — write a short announcement (up to 240 characters) and toggle it on the site.
-   - **Activity** — the local action log (last 200 entries, this browser only).
+## Admin access
 
-### Publishing (important)
+Admin emails live in the `admins` table in Neon (lower-case).
 
-The panel is static, so changes do **not** go live by themselves:
+### First admin
+
+The admin list is **empty right now**. While it is empty, `/admin/` shows a **Set up the first admin** form to any signed-in account:
+
+1. On the site, log in or sign up with the email that should be the first admin (the account must have an email).
+2. Open **`/admin/`** (or click **Admin** if the tab is already there).
+3. The page shows *Set up the first admin* with the account email. Click **Make this account the first admin**.
+4. The panel opens. Now add the other admin emails in the **Admins** tab.
+
+> Do this right after you upload the zip: while the admin list is empty, the first signed-in account that opens `/admin/` can claim it.
+
+You can also add the first admin by hand in the Neon SQL editor:
+
+```sql
+insert into admins (email, added_by) values ('you@example.com', 'manual');
+```
+
+### Adding and removing admin emails in the panel
+
+- **Admins** tab in `/admin/` lists all admin emails.
+- Type an email and click **Add admin email**. Emails are trimmed and stored in lower case, so `You@Example.com` and `you@example.com` are the same.
+- **Remove** deletes an email after a confirmation. You cannot remove the last admin. If you remove your own email, the panel closes at once and the Admin tab disappears.
+- Changes apply to the site straight away; open site tabs refresh the Admin tab check every 60 seconds, on tab focus, on login/logout and on page show.
+
+### How the gate works
+
+- `site/admin-addon.js` asks the API `GET /api/admin/check?email=...` for the email of the profile that is logged in on this site. If the answer is `admin: true`, the **Admin** tab is shown and opens `/admin/`; otherwise the tab stays hidden and the link goes nowhere.
+- `/admin/` asks the same API before showing anything:
+  - logged out → "Admin access" (log in on the site first),
+  - no email on the account → "Not an admin account",
+  - admin list empty and logged in with an email → *Set up the first admin*,
+  - email on the list → panel opens,
+  - any other email → "Not an admin account",
+  - API unreachable → an offline message with **Check again**.
+- Accounts without an email cannot be admin accounts.
+- Admin emails must match the email saved on the Chess Arena account. Sign up or log in on the site with that email.
+
+## Groups
+
+Open the **Groups** tab in the site navigation.
+
+- **Create a group** with a name (2–30 characters, unique, case-insensitive). The creator joins it and owns it. A 6-character join code is generated (letters and digits, easy to read).
+- **Join with a code** — enter a member's code; it is not case sensitive. Members see the code in the group row; non-members do not.
+- **Score** — every win by a current member adds **+1**, every loss subtracts **1**, draws add 0. The group score is the sum of all current members' wins minus losses. The **All groups** list is ranked by score (then wins, then creation date) and shows each group's combined record and member chips (`name W–L (points)`).
+- **When results count** — when a logged-in player finishes a game on the main board (against the bot or an online opponent), `groups.js` sends the result to the API. Every group the player is in gets the win/loss/draw. A toast shows the change, e.g. `Group score +1 (win): Team Alpha now 3`. Local two-player ("pass and play") games are not counted. Draws show `Group score 0 (draw)`.
+- **Leave** removes you and your wins/losses from the group score. If the owner leaves, ownership goes to the oldest remaining member; if nobody is left, the group is deleted.
+- **Delete** (owner only) deletes the group and its member records.
+- **Limits** — a player can own up to 5 groups; a group holds up to 100 members; the list shows the top 100 groups.
+
+## The admin panel
+
+Open **`/admin/`** (or the **Admin** tab). Tabs:
+
+- **Overview** — counts, publish state, how publishing works, recent changes.
+- **Bans** — ban a player by username, player ID or email (email is stored as a SHA-256 hash only), with a reason and duration (1 hour, 1 day, 7 days, 30 days, or permanent). Lift or re-ban from the list.
+- **Roles** — grant role badges (Verified, Owner, CEO, …) to a player ID.
+- **Notice** — publish or hide a short site notice.
+- **Admins** — manage the admin email list (live, saved in Neon; see above).
+- **Activity** — local action log (last 200 entries, this browser only).
+
+### Publishing moderation data
+
+Bans, roles and the notice are still **static**: they live in `moderation.js`, not in the database. The panel does not publish them by itself:
 
 1. Click **Download moderation.js** (Overview, the green banner, or the hero button).
 2. Put the downloaded `moderation.js` next to `index.html` in the site zip, replacing the old `moderation.js`.
 3. Upload the zip to the Worker again (Deployments → Upload static files → Deploy).
 
-The site loads `moderation.js` on every page load and refreshes it every 60 seconds, so new bans, badges and notices apply on the next load without any other action. Players who already have the site open get the update within a minute — including role removals.
+The site loads `moderation.js` on every page load and refreshes it every 60 seconds, so bans, badges and notices apply on the next load and reach open tabs within a minute. **Import file** and **Reload live file** on the Overview tab help you move or reset the draft. Only the **Admins** tab talks to the database.
 
-The publish card shows the current state:
+## API Worker and database
 
-| State | Meaning |
-| --- | --- |
-| ✅ In sync | Your draft matches the live `moderation.js`. |
-| 📦 Downloaded | You downloaded the new `moderation.js`; upload it with the site zip to publish. |
-| ● Unpublished changes | Your draft has changes that were not downloaded yet. |
+- **Worker URL:** `https://chess-arena-api.arnavjug-04f.workers.dev` (also `/health`, which checks the database connection).
+- **Source:** [`worker/chess-arena-api.js`](worker/chess-arena-api.js) — plain JavaScript, no npm dependencies. It uses Neon's SQL over HTTP endpoint with `fetch`.
+- **Secret:** `NEON_DATABASE_URL` — the Neon pooled connection string (`postgresql://...?sslmode=require`). Set it as a Worker secret in the Cloudflare dashboard (Worker → Settings → Variables and Secrets).
+- **Database:** Neon Postgres project `chess-arena`. Tables:
 
-Other tools on the Overview tab:
+```sql
+create table if not exists admins (
+  email text primary key,
+  added_by text not null default 'first-admin',
+  created_at timestamptz not null default now()
+);
 
-- **Import file** — load a `moderation.js` (or moderation JSON) into your draft, e.g. one downloaded from another browser or admin.
-- **Reload live file** — replace your local draft with the `moderation.js` that is live on the site.
+create table if not exists groups (
+  id bigserial primary key,
+  name text not null,
+  name_key text not null unique,
+  code text not null unique,
+  owner_id text not null,
+  owner_name text not null default '',
+  created_at timestamptz not null default now()
+);
 
-### Publishing with only the dashboard (no rebuild)
+create table if not exists group_members (
+  group_id bigint not null references groups(id) on delete cascade,
+  player_id text not null,
+  name text not null default 'Player',
+  wins integer not null default 0,
+  losses integer not null default 0,
+  draws integer not null default 0,
+  joined_at timestamptz not null default now(),
+  primary key (group_id, player_id)
+);
+create index if not exists group_members_player_idx on group_members (player_id);
+```
 
-After any publish you only need to replace **one file** in the zip: `moderation.js`. If you keep your own copy of the zip, update that file and re-upload.
+Admin emails are lower-case. Groups are stored by the site's 16-character hex player ID. Manage the list by SQL when you want to, or use the **Admins** tab.
 
-## What the add-on does on the site (`admin-addon.js`)
+### API routes
 
-- Shows the **notice banner** under the header. Players can dismiss it with ×; a new notice appears again.
-- Applies **role badges** next to player names in games and friend lists (same icons as the site: ✔️ Verified, 👑 Owner, 🏷️ for other roles).
-- **Blocks banned accounts**: at login/signup an inline error explains the ban; a logged-in banned player gets a full-screen "Account banned" dialog with the reason, the end date, and a "Log out and continue as guest" button.
-- Shows the **Admin** nav tab to every visitor (open to anyone for now) and makes it open `/admin/`.
-- Refreshes `moderation.js` every 60 seconds and when the tab becomes visible.
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/health` | Service and database status. |
+| GET | `/api/admin/check?email=` | `{ admin, setup }` for an email; `setup: true` means the admin list is empty. |
+| GET | `/api/admins?email=` | Admin list. Allowed when the list is empty or `email` is an admin. |
+| POST | `/api/admins/add` | `{ email, actorEmail }` — add an admin. Allowed when the list is empty (first admin) or `actorEmail` is an admin. |
+| POST | `/api/admins/remove` | `{ email, actorEmail }` — remove an admin. `actorEmail` must be an admin; the last admin cannot be removed. |
+| GET | `/api/groups?player=` | Groups ranked by score; `player` adds `mine`, `isOwner` and the join `code` for groups that player is in. |
+| POST | `/api/groups/create` | `{ name, playerId, playerName }` — create a group and join it. |
+| POST | `/api/groups/join` | `{ code, playerId, playerName }` — join by code. |
+| POST | `/api/groups/leave` | `{ groupId, playerId }` — leave; transfers ownership or deletes an empty group. |
+| POST | `/api/groups/delete` | `{ groupId, playerId }` — owner deletes the group. |
+| POST | `/api/groups/result` | `{ playerId, name, result }` — `win`, `loss` or `draw`; updates every group the player is in and returns the updated group scores. |
 
-A ban matches when **any** of these is true:
+CORS is open (`*`) so the static site can call the API from any domain or the workers.dev site.
 
-- the profile's player ID equals a `playerId` ban,
-- the lowercase username equals a `username` ban,
-- SHA-256 of the lowercase, trimmed email equals an `email` ban.
+### Changing the API URL
 
-`moderation.js` contains only **active** bans (with their expiry time), badges, and the notice. Ban history and expired/lifted records stay in the admin's browser, never in the published file.
+The default URL is stored as `DEFAULT_API` in `site/admin-addon.js`, `site/groups.js` and `site/admin/admin.js`. To point the site at another Worker without editing those files, define `window.CA_API_BASE` before those scripts load, e.g. in `index.html`:
+
+```html
+<script>window.CA_API_BASE = "https://your-api-worker.workers.dev";</script>
+```
+
+### Redeploying the API Worker (optional)
+
+The Worker is already deployed and its secret is set. If you need to deploy it again (for example after editing `worker/chess-arena-api.js` or moving to another Neon database):
+
+1. Cloudflare dashboard → **Workers & Pages** → `chess-arena-api` → **Edit code** (or create a new Worker), paste `worker/chess-arena-api.js`, deploy.
+2. Worker → **Settings** → **Variables and Secrets** → add secret `NEON_DATABASE_URL` with the Neon pooled connection string.
+3. Open `https://<your-worker>/health` — it should return `{"ok":true,"service":"chess-arena-api","database":"ok",...}`.
 
 ## Files
 
@@ -99,32 +184,36 @@ A ban matches when **any** of these is true:
 
 | File | Purpose |
 | --- | --- |
-| `site/admin/index.html` | Admin panel page (`/admin/`). |
+| `site/admin/index.html` | Admin panel page (`/admin/`) with the access gate, tabs and Admins tab. |
 | `site/admin/admin.css` | Panel styles built on the site's `style.css` variables and components. |
-| `site/admin/admin.js` | Panel logic: tabs, bans, roles, notice, download/import/publish state. |
-| `site/admin-addon.js` | Site-side add-on loaded by `index.html`: badges, notice, ban modal, admin tab redirect, refresh. |
+| `site/admin/admin.js` | Panel logic: gate, tabs, bans, roles, notice, Admins tab, download/import/publish state. |
+| `site/admin-addon.js` | Site-side add-on loaded by `index.html`: badges, notice, ban modal, admin check + Admin tab, refresh. |
+| `site/groups.js` | Site-side groups add-on loaded by `index.html`: Groups tab, group list, create/join/leave/delete, game-end result hook, toast. |
 | `site/moderation.js` | Starter (empty) published data file. |
+| `worker/chess-arena-api.js` | Cloudflare Worker API for admin emails and groups (Neon SQL over HTTP). |
 | `scripts/patch-live.mjs` | Applies the small additive hooks to fresh copies of the live `index.html` and `script.js`. Idempotent. |
 | `scripts/build.mjs` | Validates `site/` and builds `chess-arena-admin-worker.zip` (byte-for-byte reproducible). |
 | `.github/workflows/build-release.yml` | Fetches the live site files, patches them, builds the zip, commits it, and updates the release. |
 
 ### Hooks added to the live files
 
-`index.html` — one added line after `script.js`:
+`index.html` — two added lines after `script.js`:
 
 ```html
 <script src="admin-addon.js"></script>
+<script src="groups.js"></script>
 ```
 
-`script.js` — three additive changes, nothing removed:
+`script.js` — five additive changes, nothing removed:
 
-1. `mergeBadgeGrants(a, b)` and `syncBadgeGrants()` helpers next to the grants state. Grants from the legacy `badges.js` and from `moderation.js` are kept in separate variables (`badgeGrants`, `moderationGrants`) and merged into `grants`, so role removals published in `moderation.js` also apply to open pages.
-2. In the auth submit handler, an awaited `window.ChessArenaBeforeLogin(...)` hook runs before an account is created or logged in. If it returns a message, the login/signup is denied with that message.
-3. A `window.ChessArena` bridge at the end of the file: `state()`, `setGrants(next)` (replaces the `moderation.js` role set and re-renders) and `refresh()` for the add-on.
+1. `mergeBadgeGrants(a, b)` and `syncBadgeGrants()` helpers next to the grants state. Grants from the legacy `badges.js` and from `moderation.js` are kept separate and merged into `grants`, so role removals published in `moderation.js` also apply to open pages.
+2. In the auth submit handler, an awaited `window.ChessArenaBeforeLogin(...)` hook runs before an account is created or logged in. If it returns a message, the login/signup is denied with that message (bans).
+3. In `finish()`, after a non-"two" game is saved for a logged-in player, `window.ChessArenaOnGameEnd({ result, playerId, name, mode })` is called (groups scoring). Any error is ignored so the game is not affected.
+4. A `window.ChessArena` bridge at the end of the file: `state()`, `setGrants(next)` and `refresh()` for the add-ons, plus `ensureId` (the site's player ID helper) for `groups.js`.
 
 All other live files (`style.css`, `bot.js`, `offline1v1.js`) are included unchanged in the zip.
 
-### Zip layout (10 files, at the top level)
+### Zip layout (11 files, at the top level)
 
 ```
 index.html
@@ -133,6 +222,7 @@ bot.js
 offline1v1.js
 script.js
 admin-addon.js
+groups.js
 moderation.js
 admin/index.html
 admin/admin.css
@@ -142,15 +232,6 @@ admin/admin.js
 ## Build it yourself
 
 Requirements: Node.js 18+ (no dependencies).
-
-```bash
-# 1. Put fresh copies of the live files in site/:
-#    index.html (from /), style.css, bot.js, offline1v1.js, script.js
-# 2. Apply the additive hooks (safe to re-run):
-node scripts/patch-live.mjs
-# 3. Build and validate the zip:
-node scripts/build.mjs
-```
 
 On a clean checkout, fetch the live files first:
 
@@ -169,11 +250,12 @@ node scripts/build.mjs
 
 ## Notes and limitations
 
-- **Open access for now.** Anyone can open `/admin/` and use it. There is no login, email check or password prompt. Any visitor can prepare bans, badges and a notice in their own browser, and exported `moderation.js` files carry the logged-in player's name (or `Guest`). The live site changes only when a new `moderation.js` is uploaded with the zip.
-- **Client-side bans can be bypassed.** A determined banned player can clear the site's `localStorage`, use a private window or another browser, or block `moderation.js`. Bans by username, player ID and email stop normal use and casual evasion. Strong enforcement would need a server-side check (a Worker with D1/KV), which this add-on deliberately does not include.
+- **Site accounts are local, and the admin check is not strong security.** Chess Arena accounts live in each browser's `localStorage` — there is no server-side account system or password check on the API. The admin gate checks the email saved on the current browser profile against the Neon list, and the API trusts the `actorEmail` / `playerId` values sent by the browser. Anyone who creates a local profile with an admin email, or calls the API directly, can act as an admin. This is good enough to keep the panel out of normal users' way; real protection needs real accounts and server-side sessions.
+- **Group results are reported by the browser.** A player with developer tools can send any result to `/api/groups/result`. Wins and losses only count while the player is in the group; leaving removes their record from the group score.
+- **The admin list was cleared after testing.** Set up the first admin right after uploading the zip (see [First admin](#first-admin)), or insert the emails in Neon.
+- **Moderation data is still per-browser and static.** Bans, roles and the notice are kept in the panel's `localStorage` and published by downloading and uploading `moderation.js` with the zip. Only the admin list and groups are live in Neon.
+- **Client-side bans can be bypassed.** A determined banned player can clear `localStorage`, use a private window or another browser, or block `moderation.js`. Bans stop normal use and casual evasion.
 - **No player directory.** A static site has no list of all players. To ban someone you need their username, player ID (shown in the game player strip and in Friends) or email address; the Bans tab's profile picker only lists profiles saved in your own browser.
-- **Admin data is per-browser.** Draft, ban history and the activity log live in this browser's `localStorage`. They are not shared between browsers or devices; use **Download** / **Import** to move data. The panel follows login and logout in other tabs for the name it records.
 - **`moderation.js` is public.** It never contains email addresses (only hashes), but banned usernames/player IDs, ban reasons and the notice text are visible to anyone who opens the file.
-- **Changing the admin list.** The panel no longer reads `ADMINS` from `script.js`; the add-on shows the Admin tab to everyone and `/admin/` has no gate for now. `ADMINS` still exists in `script.js` for the old in-page admin view and can be used again when the gate returns. `ROLES` is still read from `script.js` at runtime.
+- **Changing the admin list.** The old `ADMINS` list in `script.js` and the old in-page admin view are still in the code but stay hidden; the **Admin** tab now appears only for admin accounts and opens `/admin/`. `ROLES` is still read from `script.js` at runtime. The list itself is the `admins` table in Neon (use the Admins tab or SQL).
 - **Legacy `badges.js`.** The site's old `badges.js` loader returns 404 on the live site; it is left untouched. Roles tab has a "Download badges.js only (legacy)" link if you still want the old single-file badges format.
-- **Old in-page admin view.** The previous admin view inside `script.js` is still in the code but stays hidden; the Admin nav tab opens `/admin/` instead.

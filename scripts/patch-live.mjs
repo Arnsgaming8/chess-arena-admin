@@ -32,6 +32,12 @@ await patch("site/index.html", [
     find: `  <script src="script.js"></script>\n`,
     replace: `  <script src="script.js"></script>\n  <script src="admin-addon.js"></script>\n`,
     done: `admin-addon.js`
+  },
+  {
+    label: "load groups.js after admin-addon.js",
+    find: `  <script src="admin-addon.js"></script>\n`,
+    replace: `  <script src="admin-addon.js"></script>\n  <script src="groups.js"></script>\n`,
+    done: `groups.js`
   }
 ]);
 
@@ -81,6 +87,20 @@ await patch("site/script.js", [
     done: `window.ChessArenaBeforeLogin`
   },
   {
+    label: "game-end hook for groups",
+    find:
+      `    p.games = p.games.slice(0, 20); save();\n` +
+      `  }\n` +
+      `  $("#gameStatus").textContent = \`\${title} \${how}\`;\n`,
+    replace:
+      `    p.games = p.games.slice(0, 20); save();\n` +
+      `    /* Chess Arena groups hook: tell groups.js about the finished game */\n` +
+      `    if (p.id && typeof window.ChessArenaOnGameEnd === "function") { try { window.ChessArenaOnGameEnd({ result: !winner ? "draw" : score === 1 ? "win" : "loss", playerId: p.id, name: p.name, mode }); } catch (err) {} }\n` +
+      `  }\n` +
+      `  $("#gameStatus").textContent = \`\${title} \${how}\`;\n`,
+    done: `window.ChessArenaOnGameEnd`
+  },
+  {
     label: "window.ChessArena bridge",
     find:
       `if (join) { history.replaceState(null, "", location.pathname); online(join); }\n` +
@@ -93,7 +113,8 @@ await patch("site/script.js", [
       `  version: 1,\n` +
       `  state: () => ({ user, profile: me(), grants, admins: ADMINS, roles: ROLES, icons: ICONS }),\n` +
       `  setGrants: next => { moderationGrants = next || {}; syncBadgeGrants(); renderMenus(); renderExtras(); },\n` +
-      `  refresh: () => { renderMenus(); renderExtras(); }\n` +
+      `  refresh: () => { renderMenus(); renderExtras(); },\n` +
+      `  ensureId: identity\n` +
       `});\n` +
       `})();`,
     done: `admin add-on bridge`

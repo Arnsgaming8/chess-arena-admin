@@ -6,8 +6,9 @@
  *   - Role badges published by the admin panel (moderation.js)
  *   - A dismissible site notice banner
  *   - Account bans by username, email or player ID
- *   - Shows the "Admin" tab to every visitor (open to anyone for now) and
- *     sends it to the new admin panel at /admin/
+ *   - Shows the "Admin" tab only to accounts whose email is on the admin list
+ *     (stored in Neon, checked through the Chess Arena API Worker) and sends
+ *     it to the new admin panel at /admin/
  *
  * It loads moderation.js next to index.html and reloads it every 60 seconds.
  */
@@ -27,6 +28,26 @@
   const normName = v => String(v || "").trim().toLowerCase();
   const normEmail = v => String(v || "").trim().toLowerCase();
   const bridge = () => window.ChessArena;
+
+  /* Admin accounts live in the site database (Neon), reached through the API Worker. */
+  const DEFAULT_API = "https://chess-arena-api.arnavjug-04f.workers.dev";
+  const API_BASE = window.CA_API_BASE || DEFAULT_API;
+  let adminInfo = { email: "", admin: false, setup: false, at: 0 };
+  async function checkAdmin(force = false) {
+    const p = currentProfile();
+    const email = normEmail(p && p.email);
+    if (!email) { adminInfo = { email: "", admin: false, setup: adminInfo.setup, at: Date.now() }; return adminInfo; }
+    if (!force && adminInfo.email === email && Date.now() - adminInfo.at < 60000) return adminInfo;
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/check?email=${encodeURIComponent(email)}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("bad status");
+      const data = await res.json();
+      adminInfo = { email, admin: !!data.admin, setup: !!data.setup, at: Date.now() };
+    } catch (e) {
+      adminInfo = { email, admin: false, setup: false, at: 0, error: true };
+    }
+    return adminInfo;
+  }
 
   const hashCache = new Map();
   async function sha256(text) {
@@ -238,28 +259,35 @@
     await loadModeration();
     applyState();
     await enforceBans();
+    await refreshAdminTab(true);
   }
 
-  /* Open to anyone for now: show the Admin tab to every visitor, even though
-     script.js only shows it to admin emails. The old in-page admin view stays hidden. */
-  function revealAdminTab() {
-    const tab = $("#adminTab");
-    if (tab && tab.classList.contains("off")) tab.classList.remove("off");
+  /* Admin abilities: only accounts whose email is on the admin list in Neon
+     (checked through the API Worker) see the Admin tab. The old in-page admin
+     view stays hidden. script.js also toggles #adminTab from its own old admin
+     list, so a MutationObserver keeps our answer in control. */
+  function syncAdminTab() {
     const oldView = $("#v-admin");
-    if (oldView) oldView.classList.add("off");
+    if (oldView && !oldView.classList.contains("off")) oldView.classList.add("off");
+    const tab = $("#adminTab");
+    if (tab && adminInfo.admin === tab.classList.contains("off")) tab.classList.toggle("off", !adminInfo.admin);
   }
   for (const el of [$("#adminTab"), $("#v-admin")]) {
-    if (el) new MutationObserver(revealAdminTab).observe(el, { attributes: true, attributeFilter: ["class"] });
+    if (el) new MutationObserver(syncAdminTab).observe(el, { attributes: true, attributeFilter: ["class"] });
   }
-  revealAdminTab();
+  async function refreshAdminTab(force = false) {
+    await checkAdmin(force);
+    syncAdminTab();
+  }
+  syncAdminTab();
 
-  /* The Admin tab opens the new panel. */
+  /* The Admin tab opens the new panel, for admin accounts only. */
   document.addEventListener("click", e => {
     const tab = e.target.closest && e.target.closest("#adminTab");
     if (!tab) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    location.href = "admin/";
+    if (adminInfo.admin) location.href = "admin/";
   }, true);
 
   /* ---------- boot ---------- */
@@ -269,6 +297,8 @@
     setInterval(() => { if (!document.hidden) refreshAll(); }, REFRESH_MS);
   });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshAll(); });
+  window.addEventListener("storage", e => { if (e.key === "ca_current_user" || e.key === "chessArenaProfilesV2" || e.key === null) refreshAll(); });
+  window.addEventListener("pageshow", () => refreshAll());
   const authForm = $("#authForm");
   if (authForm) authForm.addEventListener("submit", () => setTimeout(refreshAll, 900));
   const accountBtn = $("#accountBtn");

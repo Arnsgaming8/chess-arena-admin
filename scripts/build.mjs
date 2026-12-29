@@ -14,7 +14,7 @@ const outFile = path.join(root, "chess-arena-admin-worker.zip");
 
 const REQUIRED = [
   "index.html", "style.css", "bot.js", "offline1v1.js", "script.js",
-  "admin-addon.js", "moderation.js", "admin/index.html", "admin/admin.css", "admin/admin.js"
+  "admin-addon.js", "groups.js", "moderation.js", "admin/index.html", "admin/admin.css", "admin/admin.js"
 ];
 
 async function walk(dir, base = "") {
@@ -37,8 +37,9 @@ for (const name of files) {
 
 const indexHtml = await readFile(path.join(siteDir, "index.html"), "utf8");
 if (!indexHtml.includes('<script src="admin-addon.js"></script>')) throw new Error("site/index.html does not load admin-addon.js");
+if (!indexHtml.includes('<script src="groups.js"></script>')) throw new Error("site/index.html does not load groups.js");
 const adminHtml = await readFile(path.join(siteDir, "admin/index.html"), "utf8");
-for (const needle of ['href="../style.css"', 'href="admin.css"', 'src="../moderation.js"', 'src="admin.js"']) {
+for (const needle of ['href="../style.css"', 'href="admin.css"', 'src="../moderation.js"', 'src="admin.js"', 'id="gate"', 'id="adminList"', 'data-tab="admins"']) {
   if (!adminHtml.includes(needle)) throw new Error(`site/admin/index.html is missing ${needle}`);
 }
 
