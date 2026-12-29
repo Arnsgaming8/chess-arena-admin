@@ -5,6 +5,14 @@ name: Build worker zip
 # the v1 release asset (direct download link).
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "site/admin-addon.js"
+      - "site/moderation.js"
+      - "site/admin/**"
+      - "scripts/**"
+      - ".github/workflows/build-release.yml"
 
 permissions:
   contents: write
