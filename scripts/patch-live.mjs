@@ -94,11 +94,11 @@ await patch("site/script.js", [
       `  $("#gameStatus").textContent = \`\${title} \${how}\`;\n`,
     replace:
       `    p.games = p.games.slice(0, 20); save();\n` +
-      `    /* Chess Arena groups hook: tell groups.js about the finished game */\n` +
-      `    if (p.id && typeof window.ChessArenaOnGameEnd === "function") { try { window.ChessArenaOnGameEnd({ result: !winner ? "draw" : score === 1 ? "win" : "loss", playerId: p.id, name: p.name, mode }); } catch (err) {} }\n` +
+      `    /* Chess Arena groups hook: tell groups.js about finished online games only */\n` +
+      `    if (mode === "online" && p.id && typeof window.ChessArenaOnGameEnd === "function") { try { window.ChessArenaOnGameEnd({ result: !winner ? "draw" : score === 1 ? "win" : "loss", playerId: p.id, name: p.name, mode }); } catch (err) {} }\n` +
       `  }\n` +
       `  $("#gameStatus").textContent = \`\${title} \${how}\`;\n`,
-    done: `window.ChessArenaOnGameEnd`
+    done: `finished online games only`
   },
   {
     label: "window.ChessArena bridge",
@@ -118,6 +118,23 @@ await patch("site/script.js", [
       `});\n` +
       `})();`,
     done: `admin add-on bridge`
+  }
+]);
+
+await patch("site/offline1v1.js", [
+  {
+    label: "game-end hook for groups (Offline 1v1)",
+    find: `    state.resultSummary = (title + " " + message).trim();\n`,
+    replace:
+      `    state.resultSummary = (title + " " + message).trim();\n` +
+      `    /* Chess Arena groups hook: report Offline 1v1 results for the signed-in account */\n` +
+      `    try {\n` +
+      `      if (typeof window.ChessArenaOnGameEnd === "function" && window.ChessArena && typeof window.ChessArena.state === "function") {\n` +
+      `        var caGroupProfile = window.ChessArena.state().profile;\n` +
+      `        if (caGroupProfile) window.ChessArenaOnGameEnd({ result: !winnerColor ? "draw" : winnerColor === state.myColor ? "win" : "loss", playerId: caGroupProfile.id || "", name: caGroupProfile.name, mode: "offline1v1" });\n` +
+      `      }\n` +
+      `    } catch (err) { /* groups must never break a game */ }\n`,
+    done: `mode: "offline1v1"`
   }
 ]);
 

@@ -35,14 +35,17 @@ The API Worker is already live, so the zip works right after upload. You only ne
 
 Admin emails live in the `admins` table in Neon (lower-case).
 
+Chess Arena logins use a **username and password**. Each account also stores an **email address** (optional at signup). Admin access is matched to the email saved on the account, not to the username.
+
 ### First admin
 
 The admin list is **empty right now**. While it is empty, `/admin/` shows a **Set up the first admin** form to any signed-in account:
 
-1. On the site, log in or sign up with the email that should be the first admin (the account must have an email).
-2. Open **`/admin/`** (or click **Admin** if the tab is already there).
-3. The page shows *Set up the first admin* with the account email. Click **Make this account the first admin**.
-4. The panel opens. Now add the other admin emails in the **Admins** tab.
+1. On the site, log in or sign up (any username).
+2. Open **`/admin/`**.
+3. If the account has no email, or the wrong email, the page shows an **Account email** box. Type the email that should be the first admin and click **Save email**. (Skip this step if the account already has that email.)
+4. The page shows *Set up the first admin* with that email. Click **Make this account the first admin**.
+5. The panel opens. Now add the other admin emails in the **Admins tab**.
 
 > Do this right after you upload the zip: while the admin list is empty, the first signed-in account that opens `/admin/` can claim it.
 
@@ -59,18 +62,24 @@ insert into admins (email, added_by) values ('you@example.com', 'manual');
 - **Remove** deletes an email after a confirmation. You cannot remove the last admin. If you remove your own email, the panel closes at once and the Admin tab disappears.
 - Changes apply to the site straight away; open site tabs refresh the Admin tab check every 60 seconds, on tab focus, on login/logout and on page show.
 
+### Giving an existing account admin access
+
+1. Make sure the email is on the admin list (Admins tab or SQL).
+2. On the site, log in to the account that should be the admin.
+3. Open **`/admin/`**. If the account has no email or a different one, type the admin email in the **Account email** box and click **Save email**.
+4. Access is checked again at once. If the email is on the list, the panel opens and the **Admin** tab appears on the site.
+
 ### How the gate works
 
 - `site/admin-addon.js` asks the API `GET /api/admin/check?email=...` for the email of the profile that is logged in on this site. If the answer is `admin: true`, the **Admin** tab is shown and opens `/admin/`; otherwise the tab stays hidden and the link goes nowhere.
 - `/admin/` asks the same API before showing anything:
   - logged out → "Admin access" (log in on the site first),
-  - no email on the account → "Not an admin account",
   - admin list empty and logged in with an email → *Set up the first admin*,
   - email on the list → panel opens,
-  - any other email → "Not an admin account",
+  - no email, or any other email → "Not an admin account", with an **Account email** box to save the right email on the account,
   - API unreachable → an offline message with **Check again**.
-- Accounts without an email cannot be admin accounts.
-- Admin emails must match the email saved on the Chess Arena account. Sign up or log in on the site with that email.
+- Accounts without an email cannot be admin accounts until they save an email on the gate.
+- Admin emails must match the email saved on the Chess Arena account. Use the **Account email** box on the `/admin/` gate to save or change it.
 
 ## Groups
 
@@ -79,7 +88,7 @@ Open the **Groups** tab in the site navigation.
 - **Create a group** with a name (2–30 characters, unique, case-insensitive). The creator joins it and owns it. A 6-character join code is generated (letters and digits, easy to read).
 - **Join with a code** — enter a member's code; it is not case sensitive. Members see the code in the group row; non-members do not.
 - **Score** — every win by a current member adds **+1**, every loss subtracts **1**, draws add 0. The group score is the sum of all current members' wins minus losses. The **All groups** list is ranked by score (then wins, then creation date) and shows each group's combined record and member chips (`name W–L (points)`).
-- **When results count** — when a logged-in player finishes a game on the main board (against the bot or an online opponent), `groups.js` sends the result to the API. Every group the player is in gets the win/loss/draw. A toast shows the change, e.g. `Group score +1 (win): Team Alpha now 3`. Local two-player ("pass and play") games are not counted. Draws show `Group score 0 (draw)`.
+- **Which games count** — only games against another person: **online games** on the main board and **Offline 1v1** games. When such a game ends while the player is logged in, `groups.js` sends the result to the API. Every group the player is in gets the win/loss/draw. A toast shows the change, e.g. `Group score +1 (win): Team Alpha now 3`. Games against the computer (bot) and pass-and-play games on one device do **not** change the score. Draws show `Group score 0 (draw)`.
 - **Leave** removes you and your wins/losses from the group score. If the owner leaves, ownership goes to the oldest remaining member; if nobody is left, the group is deleted.
 - **Delete** (owner only) deletes the group and its member records.
 - **Limits** — a player can own up to 5 groups; a group holds up to 100 members; the list shows the top 100 groups.
@@ -170,6 +179,8 @@ The default URL is stored as `DEFAULT_API` in `site/admin-addon.js`, `site/group
 <script>window.CA_API_BASE = "https://your-api-worker.workers.dev";</script>
 ```
 
+On `/admin/`, add `?api=https://your-api-worker.workers.dev` to the page address (or define `window.CA_API_BASE` in `site/admin/index.html` before `admin.js`).
+
 ### Redeploying the API Worker (optional)
 
 The Worker is already deployed and its secret is set. If you need to deploy it again (for example after editing `worker/chess-arena-api.js` or moving to another Neon database):
@@ -208,10 +219,12 @@ The Worker is already deployed and its secret is set. If you need to deploy it a
 
 1. `mergeBadgeGrants(a, b)` and `syncBadgeGrants()` helpers next to the grants state. Grants from the legacy `badges.js` and from `moderation.js` are kept separate and merged into `grants`, so role removals published in `moderation.js` also apply to open pages.
 2. In the auth submit handler, an awaited `window.ChessArenaBeforeLogin(...)` hook runs before an account is created or logged in. If it returns a message, the login/signup is denied with that message (bans).
-3. In `finish()`, after a non-"two" game is saved for a logged-in player, `window.ChessArenaOnGameEnd({ result, playerId, name, mode })` is called (groups scoring). Any error is ignored so the game is not affected.
+3. In `finish()`, after an online game is saved for a logged-in player, `window.ChessArenaOnGameEnd({ result, playerId, name, mode })` is called (groups scoring). Any error is ignored so the game is not affected. Bot games and pass-and-play games do not call the hook.
 4. A `window.ChessArena` bridge at the end of the file: `state()`, `setGrants(next)` and `refresh()` for the add-ons, plus `ensureId` (the site's player ID helper) for `groups.js`.
 
-All other live files (`style.css`, `bot.js`, `offline1v1.js`) are included unchanged in the zip.
+`offline1v1.js` — one additive change: in `finishGame()`, `window.ChessArenaOnGameEnd(...)` is called with the result for the signed-in account, so Offline 1v1 games also change the group score.
+
+All other live files (`style.css`, `bot.js`) are included unchanged in the zip.
 
 ### Zip layout (11 files, at the top level)
 
@@ -250,8 +263,8 @@ node scripts/build.mjs
 
 ## Notes and limitations
 
-- **Site accounts are local, and the admin check is not strong security.** Chess Arena accounts live in each browser's `localStorage` — there is no server-side account system or password check on the API. The admin gate checks the email saved on the current browser profile against the Neon list, and the API trusts the `actorEmail` / `playerId` values sent by the browser. Anyone who creates a local profile with an admin email, or calls the API directly, can act as an admin. This is good enough to keep the panel out of normal users' way; real protection needs real accounts and server-side sessions.
-- **Group results are reported by the browser.** A player with developer tools can send any result to `/api/groups/result`. Wins and losses only count while the player is in the group; leaving removes their record from the group score.
+- **Site accounts are local, and the admin check is not strong security.** Chess Arena accounts live in each browser's `localStorage` — there is no server-side account system or password check on the API. The admin gate checks the email saved on the current browser profile against the Neon list, and the API trusts the `actorEmail` / `playerId` values sent by the browser. Any signed-in account can save any email on the gate, so someone who knows an admin email can claim access in their own browser; anyone who calls the API directly can act as an admin too. This is good enough to keep the panel out of normal users' way; real protection needs real accounts and server-side sessions.
+- **Group results are reported by the browser.** A player with developer tools can send any result to `/api/groups/result`. Only online games and Offline 1v1 games are reported; bot games and pass-and-play games are not. Wins and losses only count while the player is in the group; leaving removes their record from the group score.
 - **The admin list was cleared after testing.** Set up the first admin right after uploading the zip (see [First admin](#first-admin)), or insert the emails in Neon.
 - **Moderation data is still per-browser and static.** Bans, roles and the notice are kept in the panel's `localStorage` and published by downloading and uploading `moderation.js` with the zip. Only the admin list and groups are live in Neon.
 - **Client-side bans can be bypassed.** A determined banned player can clear `localStorage`, use a private window or another browser, or block `moderation.js`. Bans stop normal use and casual evasion.

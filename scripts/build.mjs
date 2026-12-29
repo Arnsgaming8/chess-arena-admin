@@ -38,6 +38,10 @@ for (const name of files) {
 const indexHtml = await readFile(path.join(siteDir, "index.html"), "utf8");
 if (!indexHtml.includes('<script src="admin-addon.js"></script>')) throw new Error("site/index.html does not load admin-addon.js");
 if (!indexHtml.includes('<script src="groups.js"></script>')) throw new Error("site/index.html does not load groups.js");
+const scriptJs = await readFile(path.join(siteDir, "script.js"), "utf8");
+if (!scriptJs.includes("finished online games only")) throw new Error("site/script.js does not limit the groups hook to online games");
+const offlineJs = await readFile(path.join(siteDir, "offline1v1.js"), "utf8");
+if (!offlineJs.includes('mode: "offline1v1"')) throw new Error("site/offline1v1.js does not report Offline 1v1 results");
 const adminHtml = await readFile(path.join(siteDir, "admin/index.html"), "utf8");
 for (const needle of ['href="../style.css"', 'href="admin.css"', 'src="../moderation.js"', 'src="admin.js"', 'id="gate"', 'id="adminList"', 'data-tab="admins"']) {
   if (!adminHtml.includes(needle)) throw new Error(`site/admin/index.html is missing ${needle}`);

@@ -96,6 +96,8 @@ button.auto{width:auto}
 #gateSetup{border-top:1px solid var(--line);margin-top:12px;padding-top:8px;display:flex;flex-direction:column;gap:4px}
 #gateSetup input{width:100%}
 #gateSetup input[readonly]{opacity:.85;cursor:default}
+#gateEmail{border-top:1px solid var(--line);margin-top:12px;padding-top:8px;display:flex;flex-direction:column;gap:4px}
+#gateEmail input{width:100%}
 .gate-card a.cta{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
 #adminEmail{min-width:220px;flex:1}
 

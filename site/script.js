@@ -209,8 +209,8 @@ function finish(winner, how) {
     }
     p.games.unshift({ result: title, opponent: bot?.name || opp.name, date: new Date().toLocaleDateString(), moves: Math.ceil(game.history().length / 2) });
     p.games = p.games.slice(0, 20); save();
-    /* Chess Arena groups hook: tell groups.js about the finished game */
-    if (p.id && typeof window.ChessArenaOnGameEnd === "function") { try { window.ChessArenaOnGameEnd({ result: !winner ? "draw" : score === 1 ? "win" : "loss", playerId: p.id, name: p.name, mode }); } catch (err) {} }
+    /* Chess Arena groups hook: tell groups.js about finished online games only */
+    if (mode === "online" && p.id && typeof window.ChessArenaOnGameEnd === "function") { try { window.ChessArenaOnGameEnd({ result: !winner ? "draw" : score === 1 ? "win" : "loss", playerId: p.id, name: p.name, mode }); } catch (err) {} }
   }
   $("#gameStatus").textContent = `${title} ${how}`;
   $("#resultTitle").textContent = title; $("#resultMessage").textContent = how;

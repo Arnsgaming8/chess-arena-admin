@@ -264,14 +264,17 @@
     $("#gateTitle").textContent = title;
     $("#gateText").textContent = text;
     $("#gateSetup").classList.toggle("off", !opts.setup);
+    $("#gateEmail").classList.toggle("off", !opts.accountEmail);
     $("#gateSite").classList.toggle("off", !!opts.hideSite);
     $("#gateRetry").classList.toggle("off", false);
     $("#setupError").textContent = "";
+    $("#accountEmailError").textContent = "";
     if (opts.setup) {
       const input = $("#setupEmail");
       input.value = opts.email || "";
       input.readOnly = true;
     }
+    if (opts.accountEmail) $("#accountEmail").value = opts.email || "";
   }
   function openApp() {
     freshMe();
@@ -286,7 +289,10 @@
     const key = profile ? profile.key : "";
     const email = normEmail(profile && profile.email);
     if (!force && access.state === "ok" && profile && access.profile && access.profile.key === key && access.email === email) return true;
-    if (accessBusy) return access.state === "ok";
+    if (accessBusy) {
+      if (!force) return access.state === "ok";
+      for (let i = 0; i < 60 && accessBusy; i++) await new Promise(r => setTimeout(r, 50));
+    }
     accessBusy = true;
     access = { state: "checking", profile, email };
     try {
@@ -296,12 +302,12 @@
           const res = await fetch(`${API_BASE}/api/admin/check`, { cache: "no-store" });
           if (res.ok) setup = !!(await res.json()).setup;
         } catch (e) { /* service unavailable */ }
-        if (setup) showGate("setup-login", "Set up the first admin", "No admin accounts exist yet. Create a Chess Arena account with your admin email first, then come back here and make it the first admin.");
+        if (setup) showGate("setup-login", "Set up the first admin", "No admin accounts exist yet. Create a Chess Arena account or log in with an existing one first, then come back here and make it the first admin.");
         else showGate("nologin", "Admin access", "Log in to Chess Arena with an admin account, then open Admin again. The Admin tab shows on the site for admin accounts.");
         return false;
       }
       if (!email) {
-        showGate("noemail", "Admin access", "Your Chess Arena account has no email address. Only accounts whose email is on the admin list can use this panel. Log in with an account that has an email address.");
+        showGate("noemail", "Admin access", "Your Chess Arena account has no email address yet. Only accounts whose email is on the admin list can use this panel. Enter the admin email for this account below and click Save email.", { accountEmail: true, email: "" });
         return false;
       }
       let data = null;
@@ -325,7 +331,7 @@
         return true;
       }
       access = { state: "denied", profile, email };
-      showGate("denied", "Not an admin account", `The account "${profile.name}" (${email}) is not on the admin list. Ask an admin to add this email in the Admins tab, then press Check again.`);
+      showGate("denied", "Not an admin account", `The account "${profile.name}" (${email}) is not on the admin list. If the email is missing or wrong, save the right email below. Otherwise ask an admin to add this email in the Admins tab, then press Check again.`, { accountEmail: true, email });
       return false;
     } finally {
       accessBusy = false;
@@ -350,6 +356,30 @@
       $("#setupError").textContent = e.message || "Could not add the first admin.";
     } finally { btn.disabled = false; }
   };
+  async function saveAccountEmail() {
+    const profile = currentProfile();
+    const err = $("#accountEmailError");
+    err.textContent = "";
+    if (!profile) { err.textContent = "Log in on Chess Arena first."; return; }
+    const email = normEmail($("#accountEmail").value);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) { err.textContent = "Enter a valid email address."; return; }
+    const profiles = readJSON(PROFILE_KEY, {});
+    if (!profiles[profile.key] || typeof profiles[profile.key] !== "object") { err.textContent = "Could not find the signed-in account in this browser."; return; }
+    profiles[profile.key].email = email;
+    writeJSON(PROFILE_KEY, profiles);
+    freshMe();
+    const btn = $("#accountEmailSave");
+    btn.disabled = true;
+    try {
+      const ok = await checkAccess(true);
+      if (ok) {
+        addLog("admin.add", `Saved account email ${email}`, "✉️");
+        toast("Email saved. You are now an admin.");
+      }
+    } finally { btn.disabled = false; }
+  }
+  $("#accountEmailSave").onclick = saveAccountEmail;
+  $("#accountEmail").addEventListener("keydown", e => { if (e.key === "Enter") saveAccountEmail(); });
   $("#gateRetry").onclick = () => { checkAccess(true); };
 
   /* ---------- admin emails tab ---------- */

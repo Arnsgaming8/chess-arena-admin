@@ -4,7 +4,9 @@
  * Adds the Groups tab to Chess Arena:
  *   - Create a group or join one with a 6-character code
  *   - See every group ranked by overall score
- *   - Each member's wins add +1 to the group score; each loss subtracts 1; draws add 0
+ *   - Each member's wins in online and Offline 1v1 games add +1 to the group
+ *     score; each loss subtracts 1; draws add 0. Games against the computer and
+ *     pass-and-play games do not count.
  *
  * Groups and scores live in Neon Postgres and are read and written through the
  * Chess Arena API Worker (worker/chess-arena-api.js).
@@ -96,7 +98,7 @@
   main.insertAdjacentHTML("beforeend", `
 <section class="view off" id="v-groups">
   <h1>Groups</h1>
-  <p class="group-intro">Create a group or join one with a code. Every win by a member adds <b>+1</b> to the group score. Every loss subtracts <b>1</b>. Draws add 0.</p>
+  <p class="group-intro">Create a group or join one with a code. Every win by a member in an <b>online game</b> or an <b>Offline 1v1</b> game adds <b>+1</b> to the group score. Every loss subtracts <b>1</b>. Draws add 0. Games against the computer and pass-and-play games do not count.</p>
   <div class="grid2">
     <div class="card">
       <h2>Create a group</h2>
@@ -119,7 +121,7 @@
   </div>
   <div class="card">
     <h2>All groups</h2>
-    <p class="muted group-note" style="margin:0 0 4px">Ranked by overall score — wins minus losses from every member.</p>
+    <p class="muted group-note" style="margin:0 0 4px">Ranked by overall score — wins minus losses from every member (online and Offline 1v1 games).</p>
     <div id="groupList"><p class="empty-note">Loading groups…</p></div>
     <div class="error" id="groupError"></div>
   </div>
@@ -288,12 +290,18 @@
     } catch (ex) { err.textContent = ex.message; }
   });
 
-  /* Called by script.js when a rated or casual game ends. Each win adds +1 to
-     every group the player is in; each loss subtracts 1; draws add 0. */
+  /* Called by script.js (online games) and offline1v1.js (Offline 1v1 games)
+     when a game ends. Each win adds +1 to every group the player is in; each
+     loss subtracts 1; draws add 0. Bot and pass-and-play games do not call it. */
   window.ChessArenaOnGameEnd = async info => {
-    const playerId = normName(info && info.playerId);
+    let playerId = normName(info && info.playerId);
     const result = String((info && info.result) || "");
-    if (!PLAYER_RE.test(playerId) || !["win", "loss", "draw"].includes(result)) return;
+    if (!["win", "loss", "draw"].includes(result)) return;
+    if (!PLAYER_RE.test(playerId)) {
+      const p = await ensurePlayer();
+      if (!p) return;
+      playerId = p.id;
+    }
     try {
       const data = await api("/api/groups/result", { method: "POST", body: { playerId, name: info.name || "Player", result } });
       const updated = Array.isArray(data.updated) ? data.updated : [];
