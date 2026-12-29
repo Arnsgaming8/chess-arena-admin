@@ -1,0 +1,36 @@
+name: Tmp rename zip
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rename:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Rename zip references and delete old files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sed -i 's/chess-arena-admin-worker\.zip/chess-arena-admin-v2.zip/g' README.md
+          sed -i 's/chess-arena-admin-worker\.zip/chess-arena-admin-v2.zip/g' scripts/build.mjs
+          git rm -q --ignore-unmatch chess-arena-admin-worker.zip || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md scripts/build.mjs
+          git commit -m "Rename built zip to chess-arena-admin-v2.zip [skip ci]"
+          git push
+          asset_id=$(gh release view v1 --json assets --jq '.assets[] | select(.name=="chess-arena-admin-worker.zip") | .id' || true)
+          if [ -n "$asset_id" ]; then
+            gh api -X DELETE "repos/Arnsgaming8/chess-arena-admin/releases/assets/$asset_id"
+            echo "Deleted old release asset $asset_id"
+          fi
+          git rm -q .github/workflows/tmp-rename.yml
+          git commit -m "Remove temporary rename workflow [skip ci]"
+          git push
