@@ -1,7 +1,7 @@
 /*!
  * Chess Arena — API Worker (Cloudflare Worker + Neon Postgres)
- * Stores site accounts, account sessions, fixed admin emails, player groups and
- * moderation data (bans, role badges, site notice).
+ * Stores site accounts, account sessions, fixed admin emails, player groups,
+ * player ratings edits and moderation data (bans, role badges, site notice).
  * Secret: NEON_DATABASE_URL (Neon pooled connection string).
  * Uses Neon SQL over HTTP via fetch; no npm dependencies.
  *
@@ -17,6 +17,9 @@
  *   GET  /api/moderation       (public, active data only)           -> { data, meta }
  *   GET  /api/admin/moderation (Bearer admin token)                 -> { data, meta } (full ban history)
  *   POST /api/moderation       (Bearer admin token) { data }        -> { data, meta }
+ * Ratings (Bearer admin token; changes save to the account profiles in Neon):
+ *   GET  /api/admin/players?q= (search by username / player ID / name) -> { players }
+ *   POST /api/admin/ratings    { target, controls, mode, value }    -> { updated, unmatched }
  * Groups:
  *   GET  /api/groups?player= | POST /api/groups/create | /join | /leave | /delete | /result
  */
@@ -31,6 +34,8 @@ const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", MAX_OWNED = 5, MAX_MEMBERS
 const PBKDF2_ITERATIONS = 25000, PASSWORD_MIN = 6, PASSWORD_MAX = 200, SESSION_DAYS = 30, MAX_PROFILE_CHARS = 60000;
 const MOD_ROLES = ["Verified", "Owner", "CEO", "COO", "CIO", "CTO", "Co-CEO", "Co-COO", "Lead Dev", "Admin"];
 const BAN_TYPES = ["username", "playerid", "email"];
+const RATING_KEYS = ["bullet", "blitz", "rapid", "daily"];
+const RATING_MIN = 0, RATING_MAX = 5000, RATING_DEFAULT = 800, RATING_REV_MAX = 1000000000;
 const MAX_MODERATION_CHARS = 200000, MAX_GRANTS = 500, MAX_BANS = 500, TS_MAX = 9007199254740991;
 const textEncoder = new TextEncoder();
 
@@ -104,10 +109,11 @@ function cleanProfile(raw, account) {
     draws: clampInt(src.draws, 0, 10000000, 0),
     completed: {},
     games: [],
-    online: clampInt(src.online, 0, 10000000, 0)
+    online: clampInt(src.online, 0, 10000000, 0),
+    ratingRev: clampInt(src.ratingRev, 0, RATING_REV_MAX, 0)
   };
   const ratings = src.ratings && typeof src.ratings === "object" ? src.ratings : {};
-  for (const k of ["bullet", "blitz", "rapid", "daily"]) out.ratings[k] = clampInt(ratings[k], 0, 5000, 800);
+  for (const k of RATING_KEYS) out.ratings[k] = clampInt(ratings[k], RATING_MIN, RATING_MAX, RATING_DEFAULT);
   if (src.completed && typeof src.completed === "object") {
     for (const [k, v] of Object.entries(src.completed).slice(0, 60)) if (/^[\w-]{1,24}$/.test(k) && v) out.completed[k] = true;
   }
@@ -224,9 +230,53 @@ async function readModeration(env) {
   return { data, meta: { updatedAt: Number(r.updated_at_ms) || null, updatedBy: r.updated_by || "" } };
 }
 
+/* ---------- admin: player ratings ---------- */
+async function findRatingRows(env, target) {
+  const type = String(target.type || "").toLowerCase();
+  if (type === "player") {
+    const value = cleanName(target.value, 40).toLowerCase();
+    if (!value) return { error: "Enter a username or player ID." };
+    if (PLAYER_RE.test(value)) {
+      /* A 16-character hex string can be a player ID or a username, so check both. */
+      return { rows: await query(env, "select key, name, email, profile from accounts where profile->>'id' = $1 or key = $1 order by key limit 5", [value]), unmatched: [] };
+    }
+    if (!USERNAME_RE.test(value)) return { error: "Enter a valid username (3–18 letters, numbers, _ or -) or a 16-character player ID." };
+    return { rows: await query(env, "select key, name, email, profile from accounts where key = $1", [value]), unmatched: [] };
+  }
+  if (type === "group") {
+    const groupId = Number(target.groupId);
+    if (!Number.isSafeInteger(groupId) || groupId <= 0) return { error: "Pick a group." };
+    const group = await getGroup(env, groupId);
+    if (!group) return { error: "That group was not found.", status: 404 };
+    const rows = await query(env, "select a.key, a.name, a.email, a.profile from accounts a join group_members m on m.player_id = a.profile->>'id' where m.group_id = $1 order by a.key", [groupId]);
+    if (!rows.length) return { error: "No account in that group has a player ID yet. Group members must open Chess Arena while logged in to get a player ID.", status: 404 };
+    const total = (await query(env, "select count(*)::int as n from group_members where group_id = $1", [groupId]))[0];
+    return { rows, unmatched: [], skipped: Math.max(0, Number(total && total.n || 0) - rows.length) };
+  }
+  if (type === "players") {
+    const values = Array.isArray(target.values) ? target.values : [];
+    const wanted = [], unmatched = [];
+    for (const raw of values) {
+      const value = cleanName(raw, 40).toLowerCase();
+      if (!value) continue;
+      if (USERNAME_RE.test(value) || PLAYER_RE.test(value)) { if (!wanted.includes(value)) wanted.push(value); }
+      else unmatched.push(value);
+    }
+    if (!wanted.length) return { error: "Enter at least one username or player ID.", unmatched };
+    const conds = [], args = [];
+    for (const v of wanted) { args.push(v); const n = args.length; args.push(v); conds.push(`(key = $${n} or profile->>'id' = $${n + 1})`); }
+    const rows = await query(env, `select key, name, email, profile from accounts where ${conds.join(" or ")} order by key limit 200`, args);
+    const hit = new Set();
+    for (const r of rows) { hit.add(r.key); const id = String(parseProfile(r.profile).id || "").toLowerCase(); if (id) hit.add(id); }
+    for (const v of wanted) if (!hit.has(v)) unmatched.push(v);
+    return { rows, unmatched };
+  }
+  return { error: "Choose a player, a group or a list of players." };
+}
+
 /* ---------- groups ---------- */
-async function listGroups(env, playerId) {
-  const groups = await query(env, "select g.id, g.name, g.code, g.owner_id, coalesce(sum(m.wins),0)::int as wins, coalesce(sum(m.losses),0)::int as losses, coalesce(sum(m.draws),0)::int as draws, count(m.player_id)::int as member_count from groups g left join group_members m on m.group_id = g.id group by g.id order by (coalesce(sum(m.wins),0) - coalesce(sum(m.losses),0)) desc, coalesce(sum(m.wins),0) desc, g.created_at asc limit " + MAX_LIST);
+async function listGroups(env, playerId, limit = MAX_LIST) {
+  const groups = await query(env, "select g.id, g.name, g.code, g.owner_id, coalesce(sum(m.wins),0)::int as wins, coalesce(sum(m.losses),0)::int as losses, coalesce(sum(m.draws),0)::int as draws, count(m.player_id)::int as member_count from groups g left join group_members m on m.group_id = g.id group by g.id order by (coalesce(sum(m.wins),0) - coalesce(sum(m.losses),0)) desc, coalesce(sum(m.wins),0) desc, g.created_at asc limit " + Number(limit || MAX_LIST));
   const members = await query(env, "select group_id, player_id, name, wins, losses, draws from group_members order by (wins - losses) desc, wins desc, joined_at asc");
   const map = new Map();
   for (const m of members) { if (!map.has(m.group_id)) map.set(m.group_id, []); map.get(m.group_id).push(m); }
@@ -308,7 +358,14 @@ export default {
         const body = await readBody(request);
         const rawProfile = body.profile && typeof body.profile === "object" ? body.profile : {};
         if (JSON.stringify(rawProfile).length > MAX_PROFILE_CHARS) return fail("This account's saved data is too large.", 413);
-        const profile = cleanProfile(rawProfile, sess);
+        let profile = cleanProfile(rawProfile, sess);
+        /* Only the admin ratings route raises ratingRev. If the browser copy has a
+           different revision, it is stale (lower) or forged (higher): keep the ratings
+           stored on the server so admin rating changes always stay. */
+        const stored = cleanProfile(sess.profile, sess);
+        if (profile.ratingRev !== stored.ratingRev) {
+          profile = { ...profile, ratings: stored.ratings, ratingRev: stored.ratingRev };
+        }
         await query(env, "update accounts set profile = $2::jsonb, updated_at = now() where key = $1", [sess.key, JSON.stringify(profile)]);
         return json({ ok: true, profile });
       }
@@ -341,6 +398,63 @@ export default {
         const by = cleanName(auth.sess.name || auth.sess.email || "admin", 24);
         const saved = (await query(env, "insert into moderation (id, grants, bans, notice, updated_at, updated_by) values (1, $1::jsonb, $2::jsonb, $3::jsonb, now(), $4) on conflict (id) do update set grants = excluded.grants, bans = excluded.bans, notice = excluded.notice, updated_at = now(), updated_by = excluded.updated_by returning floor(extract(epoch from updated_at) * 1000)::bigint as updated_at_ms, updated_by", [JSON.stringify(data.grants), JSON.stringify(data.bans), data.notice ? JSON.stringify(data.notice) : null, by]))[0];
         return json({ ok: true, data, meta: { updatedAt: Number(saved && saved.updated_at_ms) || Date.now(), updatedBy: (saved && saved.updated_by) || by } });
+      }
+      /* ---------- admin ratings (search players and change account ratings) ---------- */
+      if (path === "/api/admin/players" && request.method === "GET") {
+        const auth = await adminSession(env, request);
+        if (auth.error) return fail(auth.error, auth.status);
+        const q = cleanName(url.searchParams.get("q") || "", 40);
+        let rows;
+        if (!q) {
+          rows = await query(env, "select key, name, email, profile from accounts order by updated_at desc limit 25");
+        } else {
+          const needle = q.toLowerCase();
+          const like = "%" + needle.replace(/[\\%_]/g, m => "\\" + m) + "%";
+          rows = await query(env, "select key, name, email, profile from accounts where key ilike $1 escape '\\' or name ilike $1 escape '\\' or coalesce(profile->>'id','') ilike $1 escape '\\' order by (key = $2 or coalesce(profile->>'id','') = $2) desc, updated_at desc limit 25", [like, needle]);
+        }
+        const players = rows.map(r => {
+          const profile = cleanProfile(parseProfile(r.profile), { name: r.name, email: r.email });
+          return { key: r.key, username: r.name, playerId: profile.id || "", ratings: profile.ratings };
+        });
+        return json({ ok: true, players });
+      }
+      if (path === "/api/admin/groups" && request.method === "GET") {
+        const auth = await adminSession(env, request);
+        if (auth.error) return fail(auth.error, auth.status);
+        /* The public group list stops at 100; the admin rating picker uses all groups (up to 500). */
+        return json({ ok: true, groups: await listGroups(env, "", 500) });
+      }
+      if (path === "/api/admin/ratings" && request.method === "POST") {
+        const auth = await adminSession(env, request);
+        if (auth.error) return fail(auth.error, auth.status);
+        const body = await readBody(request);
+        const mode = String(body.mode || "").toLowerCase();
+        if (mode !== "set" && mode !== "add") return fail("Choose whether to set ratings or add points.");
+        const value = Number(body.value);
+        if (!Number.isInteger(value)) return fail("Enter a whole number for the rating.");
+        if (mode === "set" && (value < RATING_MIN || value > RATING_MAX)) return fail("A rating must be a whole number from 0 to 5000.");
+        if (mode === "add" && (value === 0 || value < -RATING_MAX || value > RATING_MAX)) return fail("Enter points to add from -5000 to 5000 (not zero).");
+        const asked = Array.isArray(body.controls) ? body.controls : [];
+        const controls = RATING_KEYS.filter(k => asked.includes(k));
+        if (!controls.length) return fail("Pick at least one time control.");
+        const target = body.target && typeof body.target === "object" && !Array.isArray(body.target) ? body.target : {};
+        const found = await findRatingRows(env, target);
+        if (found.error) return fail(found.error, found.status || 400);
+        if (!found.rows.length) return fail("No Chess Arena account matches that username or player ID.", 404);
+        const updated = [], params = [], tuples = [];
+        for (const row of found.rows) {
+          const before = cleanProfile(parseProfile(row.profile), { name: row.name, email: row.email });
+          const after = { ...before, ratings: { ...before.ratings }, ratingRev: Math.min(RATING_REV_MAX, before.ratingRev + 1) };
+          for (const k of controls) {
+            after.ratings[k] = mode === "set" ? value : clampInt(before.ratings[k] + value, RATING_MIN, RATING_MAX, RATING_DEFAULT);
+          }
+          params.push(row.key, JSON.stringify(after));
+          tuples.push(`($${params.length - 1}::text, $${params.length}::jsonb)`);
+          updated.push({ key: row.key, username: row.name, playerId: after.id || "", before: before.ratings, after: after.ratings });
+        }
+        /* One statement updates every matched account, so a group change cannot stop halfway. */
+        await query(env, `update accounts as a set profile = v.profile, updated_at = now() from (values ${tuples.join(", ")}) as v(key, profile) where a.key = v.key`, params);
+        return json({ ok: true, updated, unmatched: found.unmatched || [], skipped: found.skipped || 0 });
       }
       /* Admin emails are fixed. Old add/remove/list routes are closed. */
       if (path === "/api/admins" || path.startsWith("/api/admins/")) {
