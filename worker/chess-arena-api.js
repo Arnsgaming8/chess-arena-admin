@@ -19,7 +19,10 @@
  *   POST /api/moderation       (Bearer admin token) { data }        -> { data, meta }
  * Ratings (Bearer admin token; changes save to the account profiles in Neon):
  *   GET  /api/admin/players?q= (search by username / player ID / name) -> { players }
- *   POST /api/admin/ratings    { target, controls, mode, value }    -> { updated, unmatched }
+ *   POST /api/admin/ratings    { target, controls, mode, value }    -> { updated, unmatched, historyId }
+ *   GET  /api/admin/ratings/history?limit= (every admin sees the same list) -> { history }
+ *   POST /api/admin/ratings/undo { id }                            -> { restored, skipped }
+ *   Rating changes are kept in the rating_history table (who, when, which accounts, before/after).
  * Groups:
  *   GET  /api/groups?player= | POST /api/groups/create | /join | /leave | /delete | /result
  */
@@ -238,10 +241,12 @@ async function findRatingRows(env, target) {
     if (!value) return { error: "Enter a username or player ID." };
     if (PLAYER_RE.test(value)) {
       /* A 16-character hex string can be a player ID or a username, so check both. */
-      return { rows: await query(env, "select key, name, email, profile from accounts where profile->>'id' = $1 or key = $1 order by key limit 5", [value]), unmatched: [] };
+      const rows = await query(env, "select key, name, email, profile from accounts where profile->>'id' = $1 or key = $1 order by key limit 5", [value]);
+      return { rows, unmatched: [], targetType: "player", label: rows[0] ? rows[0].name : value };
     }
     if (!USERNAME_RE.test(value)) return { error: "Enter a valid username (3–18 letters, numbers, _ or -) or a 16-character player ID." };
-    return { rows: await query(env, "select key, name, email, profile from accounts where key = $1", [value]), unmatched: [] };
+    const rows = await query(env, "select key, name, email, profile from accounts where key = $1", [value]);
+    return { rows, unmatched: [], targetType: "player", label: rows[0] ? rows[0].name : value };
   }
   if (type === "group") {
     const groupId = Number(target.groupId);
@@ -251,7 +256,7 @@ async function findRatingRows(env, target) {
     const rows = await query(env, "select a.key, a.name, a.email, a.profile from accounts a join group_members m on m.player_id = a.profile->>'id' where m.group_id = $1 order by a.key", [groupId]);
     if (!rows.length) return { error: "No account in that group has a player ID yet. Group members must open Chess Arena while logged in to get a player ID.", status: 404 };
     const total = (await query(env, "select count(*)::int as n from group_members where group_id = $1", [groupId]))[0];
-    return { rows, unmatched: [], skipped: Math.max(0, Number(total && total.n || 0) - rows.length) };
+    return { rows, unmatched: [], skipped: Math.max(0, Number(total && total.n || 0) - rows.length), targetType: "group", label: group.name || "Group" };
   }
   if (type === "players") {
     const values = Array.isArray(target.values) ? target.values : [];
@@ -269,9 +274,47 @@ async function findRatingRows(env, target) {
     const hit = new Set();
     for (const r of rows) { hit.add(r.key); const id = String(parseProfile(r.profile).id || "").toLowerCase(); if (id) hit.add(id); }
     for (const v of wanted) if (!hit.has(v)) unmatched.push(v);
-    return { rows, unmatched };
+    return { rows, unmatched, targetType: "players", label: rows.length === 1 ? rows[0].name : `${rows.length} players` };
   }
   return { error: "Choose a player, a group or a list of players." };
+}
+
+/* ---------- admin: rating change history (saved in Neon so every admin sees it) ---------- */
+let ratingHistoryReady = false;
+async function ensureRatingHistory(env) {
+  if (ratingHistoryReady) return;
+  try {
+    await query(env, "create table if not exists rating_history (id bigserial primary key, created_at timestamptz not null default now(), actor text not null, target_type text not null, target_label text not null, mode text not null, value integer not null, controls jsonb not null, changes jsonb not null, undone_at timestamptz, undone_by text)");
+  } catch (e) {
+    if (!/already exists|duplicate key/i.test(String(e && e.message))) throw e;
+  }
+  ratingHistoryReady = true;
+}
+const HISTORY_COLUMNS = "id::text as id, floor(extract(epoch from created_at) * 1000)::bigint as created_at_ms, actor, target_type, target_label, mode, value, controls, changes, floor(extract(epoch from undone_at) * 1000)::bigint as undone_at_ms, undone_by";
+function cleanRatingsSnap(v) {
+  const s = v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  const out = {};
+  for (const k of RATING_KEYS) out[k] = clampInt(s[k], RATING_MIN, RATING_MAX, RATING_DEFAULT);
+  return out;
+}
+function historyEntry(r) {
+  const rawControls = Array.isArray(r.controls) ? r.controls : parseJsonValue(r.controls, []);
+  const rawChanges = Array.isArray(r.changes) ? r.changes : parseJsonValue(r.changes, []);
+  const changes = (Array.isArray(rawChanges) ? rawChanges : []).slice(0, 500).map(c => {
+    const pid = String((c && c.playerId) || "").toLowerCase();
+    return {
+      key: cleanName(c && c.key, 24).toLowerCase(), username: cleanName(c && c.username, 24),
+      playerId: PLAYER_RE.test(pid) ? pid : "", before: cleanRatingsSnap(c && c.before), after: cleanRatingsSnap(c && c.after)
+    };
+  }).filter(c => c.key);
+  return {
+    id: Number(r.id) || 0, createdAt: Number(r.created_at_ms) || 0, actor: cleanName(r.actor, 24) || "admin",
+    targetType: ["player", "group", "players"].includes(r.target_type) ? r.target_type : "player",
+    targetLabel: cleanName(r.target_label, 60) || "player",
+    mode: r.mode === "add" ? "add" : "set", value: clampInt(r.value, -RATING_MAX, RATING_MAX, 0),
+    controls: (Array.isArray(rawControls) ? rawControls : []).filter(k => RATING_KEYS.includes(k)),
+    changes, undoneAt: Number(r.undone_at_ms) || null, undoneBy: cleanName(r.undone_by, 24)
+  };
 }
 
 /* ---------- groups ---------- */
@@ -441,6 +484,7 @@ export default {
         const found = await findRatingRows(env, target);
         if (found.error) return fail(found.error, found.status || 400);
         if (!found.rows.length) return fail("No Chess Arena account matches that username or player ID.", 404);
+        await ensureRatingHistory(env);
         const updated = [], params = [], tuples = [];
         for (const row of found.rows) {
           const before = cleanProfile(parseProfile(row.profile), { name: row.name, email: row.email });
@@ -454,7 +498,57 @@ export default {
         }
         /* One statement updates every matched account, so a group change cannot stop halfway. */
         await query(env, `update accounts as a set profile = v.profile, updated_at = now() from (values ${tuples.join(", ")}) as v(key, profile) where a.key = v.key`, params);
-        return json({ ok: true, updated, unmatched: found.unmatched || [], skipped: found.skipped || 0 });
+        const actor = cleanName(auth.sess.name || auth.sess.email || "admin", 24);
+        const inserted = (await query(env, "insert into rating_history (actor, target_type, target_label, mode, value, controls, changes) values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb) returning id::text as id, floor(extract(epoch from created_at) * 1000)::bigint as created_at_ms", [actor, found.targetType || "player", found.label || "player", mode, value, JSON.stringify(controls), JSON.stringify(updated)]))[0];
+        return json({ ok: true, updated, unmatched: found.unmatched || [], skipped: found.skipped || 0, historyId: Number(inserted && inserted.id) || null, actor, createdAt: Number(inserted && inserted.created_at_ms) || Date.now() });
+      }
+      if (path === "/api/admin/ratings/history" && request.method === "GET") {
+        const auth = await adminSession(env, request);
+        if (auth.error) return fail(auth.error, auth.status);
+        await ensureRatingHistory(env);
+        const limitRaw = url.searchParams.get("limit");
+        const limit = limitRaw === null || limitRaw === "" ? 50 : clampInt(limitRaw, 1, 100, 50);
+        const rows = await query(env, `select ${HISTORY_COLUMNS} from rating_history order by created_at desc, id desc limit $1`, [limit]);
+        return json({ ok: true, history: rows.map(historyEntry) });
+      }
+      if (path === "/api/admin/ratings/undo" && request.method === "POST") {
+        const auth = await adminSession(env, request);
+        if (auth.error) return fail(auth.error, auth.status);
+        const body = await readBody(request);
+        const id = Number(body.id);
+        if (!Number.isSafeInteger(id) || id <= 0) return fail("Choose a rating change to undo.");
+        await ensureRatingHistory(env);
+        const row = (await query(env, `select ${HISTORY_COLUMNS} from rating_history where id = $1::bigint`, [String(id)]))[0];
+        if (!row) return fail("That rating change was not found.", 404);
+        const entry = historyEntry(row);
+        if (entry.undoneAt) return fail("This rating change was already undone.", 409);
+        if (!entry.controls.length || !entry.changes.length) return fail("This rating change has nothing to undo.");
+        const byKey = new Map(entry.changes.map(c => [c.key, c]));
+        const keys = [...byKey.keys()];
+        const rows = await query(env, `select key, name, email, profile from accounts where ${keys.map((_, i) => `key = $${i + 1}`).join(" or ")} order by key limit 200`, keys);
+        const restored = [], skipped = [], params = [], tuples = [], foundKeys = new Set();
+        for (const acc of rows) {
+          const change = byKey.get(acc.key);
+          if (!change) continue;
+          foundKeys.add(acc.key);
+          const current = cleanProfile(parseProfile(acc.profile), { name: acc.name, email: acc.email });
+          const after = { ...current, ratings: { ...current.ratings }, ratingRev: Math.min(RATING_REV_MAX, current.ratingRev + 1) };
+          for (const k of entry.controls) after.ratings[k] = clampInt(change.before[k], RATING_MIN, RATING_MAX, RATING_DEFAULT);
+          /* Nothing to write when the ratings already match the recorded earlier values. */
+          if (entry.controls.every(k => after.ratings[k] === current.ratings[k])) continue;
+          params.push(acc.key, JSON.stringify(after));
+          tuples.push(`($${params.length - 1}::text, $${params.length}::jsonb)`);
+          restored.push({ key: acc.key, username: acc.name, playerId: after.id || "", before: current.ratings, after: after.ratings });
+        }
+        for (const c of entry.changes) if (!foundKeys.has(c.key)) skipped.push({ key: c.key, username: c.username || c.key });
+        if (tuples.length) {
+          await query(env, `update accounts as a set profile = v.profile, updated_at = now() from (values ${tuples.join(", ")}) as v(key, profile) where a.key = v.key`, params);
+        }
+        /* Mark the change undone only once the ratings are back. */
+        const actor = cleanName(auth.sess.name || auth.sess.email || "admin", 24);
+        const undone = (await query(env, "update rating_history set undone_at = now(), undone_by = $2 where id = $1::bigint and undone_at is null returning id::text as id, floor(extract(epoch from undone_at) * 1000)::bigint as undone_at_ms, undone_by", [String(id), actor]))[0];
+        if (!undone) return fail("This rating change was already undone.", 409);
+        return json({ ok: true, id: entry.id, restored, skipped, undoneAt: Number(undone.undone_at_ms) || Date.now(), undoneBy: undone.undone_by || actor });
       }
       /* Admin emails are fixed. Old add/remove/list routes are closed. */
       if (path === "/api/admins" || path.startsWith("/api/admins/")) {
